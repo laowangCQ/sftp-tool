@@ -378,6 +378,8 @@ export const api = {
     ),
   svnUploadChangesToSftp: (projectId: string): Promise<{ queuedCount: number }> =>
     ipcRenderer.invoke('svn:upload-changes', projectId),
+  svnUploadPathToSftp: (projectId: string, relPath: string): Promise<{ queuedCount: number }> =>
+    ipcRenderer.invoke('svn:upload-path', projectId, relPath),
   svnUploadRevisionToSftp: (
     projectId: string,
     revision: string,

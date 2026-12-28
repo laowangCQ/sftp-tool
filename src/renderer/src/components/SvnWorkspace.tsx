@@ -195,10 +195,11 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
   const activeCredentials = useMemo<SvnCredentials | undefined>(() => {
     if (!svnUsername.trim() && !svnPassword) return undefined
     return {
+      localPath: project.localPath,
       username: svnUsername.trim() || undefined,
       password: svnPassword || undefined
     }
-  }, [svnUsername, svnPassword])
+  }, [project.localPath, svnUsername, svnPassword])
 
   const reloadAll = useCallback(async () => {
     setLoadingStatus(true)
@@ -316,7 +317,11 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
     try {
       const creds: SvnCredentials | undefined =
         checkoutUser.trim() || checkoutPass
-          ? { username: checkoutUser.trim() || undefined, password: checkoutPass || undefined }
+          ? {
+              localPath: project.localPath,
+              username: checkoutUser.trim() || undefined,
+              password: checkoutPass || undefined
+            }
           : undefined
       const res = await window.sftpApi.svnCheckout(project.id, checkoutUrl.trim(), creds)
       if (res.sftpAutoPaused) {
@@ -400,7 +405,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
         void handleIgnore([item.path], true)
       }}
       className="p-1 rounded-full hover:bg-ios-fill-strong text-ios-secondary hover:text-ios-label disabled:opacity-40"
-      title="在本机忽略此路径及子项，跳过 SVN 提交和上传 SVN 变更，不影响文件同步"
+      title="在本机忽略此路径及子项，跳过 SVN 提交和 SVN 工作区上传，不影响文件同步"
       aria-label={`忽略变更 ${item.path}`}
     >
       <EyeOff className="w-3.5 h-3.5" />
@@ -504,7 +509,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
       if (res.queuedCount === 0) {
         showToast('info', '没有可上传的 SVN 变更文件')
       } else {
-        showToast('success', `已将 ${res.queuedCount} 个 SVN 变更文件推送到 SFTP 队列`)
+        showToast('success', `已将 ${res.queuedCount} 个 SVN 变更文件加入 ${targetProtoLabel} 上传队列`)
       }
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err))
@@ -513,10 +518,12 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
     }
   }
 
-  const handleUploadSingleFile = async (relPath: string) => {
+  const handleUploadPath = async (relPath: string) => {
     try {
-      await window.sftpApi.uploadPaths(project.id, [relPath], true)
-      showToast('info', `已加入 SFTP 上传队列：${relPath}`)
+      const { queuedCount } = await window.sftpApi.svnUploadPathToSftp(project.id, relPath)
+      showToast('info', queuedCount
+        ? `已将 ${queuedCount} 个本地文件加入 ${targetProtoLabel} 上传队列`
+        : '没有可上传的文件，请检查 SVN 忽略和文件同步规则')
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err))
     }
@@ -560,7 +567,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
       } else {
         showToast(
           'success',
-          `已将修订 r${entry.revision} 的 ${res.queuedCount} 个文件加入 SFTP 队列`
+          `已将修订 r${entry.revision} 对应的 ${res.queuedCount} 个本地文件加入 ${targetProtoLabel} 队列`
         )
       }
     } catch (err) {
@@ -888,7 +895,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
                       已忽略 ({ignoredPaths.length}) · 仅本机
                     </summary>
                     <div className="flex items-center justify-between gap-2 py-2">
-                      <span>路径及子项跳过 SVN 提交和变更上传。文件同步不受影响，冲突仍会显示。</span>
+                      <span>路径及子项跳过 SVN 提交和 SVN 工作区内的所有上传。文件同步不受影响，冲突仍会显示。</span>
                       {ignoredPaths.length > 1 && (
                         <button
                           type="button"
@@ -999,12 +1006,12 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
                                         解决冲突
                                       </button>
                                     )}
-                                    {isRemoteSync && !item.deleted && (
+                                    {isRemoteSync && !item.deleted && item.path !== '.' && (
                                       <button
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation()
-                                          void handleUploadSingleFile(item.path)
+                                          void handleUploadPath(item.path)
                                         }}
                                         className="p-1 rounded-full hover:bg-ios-blue/15 text-ios-blue"
                                         title={`上传此文件到 ${targetProtoLabel}`}
@@ -1125,7 +1132,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        void handleUploadSingleFile(item.path)
+                                        void handleUploadPath(item.path)
                                       }}
                                       className="p-1 rounded-full hover:bg-ios-blue/15 text-ios-blue"
                                       title={`上传此文件到 ${targetProtoLabel}`}
@@ -1289,7 +1296,7 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
                                 ) : (
                                   <UploadCloud className="w-3 h-3" />
                                 )}
-                                上传本次修订文件到 {targetProtoLabel}
+                                上传该修订对应的本地文件到 {targetProtoLabel}
                               </button>
                             )}
                           </div>
@@ -1400,12 +1407,12 @@ export const SvnWorkspace: React.FC<SvnWorkspaceProps> = ({ project, status }) =
                         )}
                         <button
                           type="button"
-                          onClick={() => void handleUploadSingleFile(selectedFile.path)}
+                          onClick={() => void handleUploadPath(selectedFile.path)}
                           disabled={!isConnected}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ios-blue/12 hover:bg-ios-blue/20 text-ios-blue text-[11px] font-medium disabled:opacity-35 transition"
                         >
                           <Upload className="w-3 h-3" />
-                          上传
+                          上传本地文件
                         </button>
                       </>
                     )}

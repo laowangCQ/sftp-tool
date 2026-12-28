@@ -58,6 +58,7 @@ export default function App(): React.ReactElement {
   }, [settings.theme])
 
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null
+  const workspaceKey = activeProject && JSON.stringify([activeProject.id, activeProject.localPath])
   const activeStatus = activeProject ? statuses[activeProject.id] : undefined
   const activeProtocol = activeProject?.sftp.protocol ?? 'sftp'
   const isSftp = activeProtocol === 'sftp'
@@ -72,11 +73,11 @@ export default function App(): React.ReactElement {
         <main className="flex-1 min-w-0 flex flex-col min-h-0 p-3 gap-3">
           {activeProject ? (
             activeView === 'svn' ? (
-              <SvnWorkspace key={activeProject.id} project={activeProject} status={activeStatus} />
+              <SvnWorkspace key={workspaceKey} project={activeProject} status={activeStatus} />
             ) : activeView === 'git' ? (
               <GitWorkspace project={activeProject} status={activeStatus} />
             ) : activeView === 'editor' ? (
-              <EditorWorkspace project={activeProject} status={activeStatus} />
+              <EditorWorkspace key={workspaceKey} project={activeProject} status={activeStatus} />
             ) : activeView === 'terminal' && isSftp ? (
               <SshTerminalWorkspace project={activeProject} />
             ) : (

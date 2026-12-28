@@ -205,7 +205,7 @@ describe('SvnService operations & security', () => {
 
     // Add with '@' filename uses peg revision suffix '@'
     await svn.add(dir, ['icon@2x.png'])
-    expect(execText).toHaveBeenCalledWith(dir, ['add', '--parents', '--force', '--', 'icon@2x.png@'])
+    expect(execText).toHaveBeenCalledWith(dir, ['add', '--parents', '--force', '--', 'icon@2x.png@'], undefined)
 
     // Revert deletes unversioned local file and calls svn revert on tracked file
     await svn.revert(dir, [
@@ -219,10 +219,14 @@ describe('SvnService operations & security', () => {
     await svn.commit(dir, 'feat: test commit', ['src/app.ts'])
     expect(execText).toHaveBeenCalledWith(
       dir,
-      ['commit', '-m', 'feat: test commit', '--', 'src/app.ts'],
+      ['commit', '-m', 'feat: test commit', '--depth', 'empty', '--', 'src/app.ts'],
       []
     )
     await svn.update(dir)
+    await svn.update(dir, { localPath: dir, username: 'user', password: 'session' })
+    expect(execText).toHaveBeenCalledWith(
+      dir, ['update', '--no-auth-cache', '--username', 'user', '--password', 'session'], ['session']
+    )
     await svn.cleanup(dir)
     await svn.resolve(dir, 'src/conflict.ts', 'mine-full')
     expect(execText).toHaveBeenCalledWith(dir, [
@@ -236,6 +240,28 @@ describe('SvnService operations & security', () => {
     const log = await svn.getLog(dir, 20)
     expect(log).toHaveLength(1)
     expect(log[0].revision).toBe('128')
+  })
+
+  it('keeps bulk add/commit in one command each and always removes their target files', async () => {
+    const dir = makeTempDir('sftp-svn-list-')
+    const files = Array.from({ length: 1000 }, (_, i) => `new folder/${i}-config@development.txt`)
+    const lists: string[] = []
+    const svn = new SvnService({
+      execText: async (_cwd, args) => {
+        expect(args).toContain('--targets')
+        const list = args[args.indexOf('--targets') + 1]
+        lists.push(list)
+        expect(fs.readFileSync(list, 'utf8').trimEnd().split('\n')).toEqual(files.map((p) => p + '@'))
+        if (args[0] === 'commit') throw new Error('commit failed')
+        return { stdout: '', stderr: '' }
+      },
+      execBuffer: vi.fn()
+    })
+    await svn.add(dir, files)
+    await expect(svn.commit(dir, 'bulk', files)).rejects.toThrow('commit failed')
+    await expect(svn.commit(dir, 'bulk', [...files, 'bad\nname'])).rejects.toThrow(/换行/)
+    expect(lists).toHaveLength(2)
+    for (const list of lists) expect(fs.existsSync(list)).toBe(false)
   })
 
   it('blocks flag injection, path traversal, and invalid inputs', async () => {
@@ -259,5 +285,6 @@ describe('SvnService operations & security', () => {
     await expect(svn.add(dir, ['../escape.txt'])).rejects.toThrow(/Unsafe relative path/)
     await expect(svn.getFileDiff(dir, '../../etc/passwd')).rejects.toThrow(/Unsafe relative path/)
     await expect(svn.commit(dir, '   ')).rejects.toThrow(/提交说明不能为空/)
+    await expect(svn.commit(dir, 'empty', [])).rejects.toThrow(/勾选/)
   })
 })

@@ -40,9 +40,8 @@ export class SvnIgnore {
   }
 
   // Only accept current SVN entries, so stale selections and path aliases cannot bypass rules.
-  checkTargets(status: SvnStatusResult, paths: string[], operation: 'add' | 'commit'): boolean {
+  checkTargets(status: SvnStatusResult, paths: string[], operation: 'add' | 'commit'): void {
     const entries = new Map([...status.changes, ...status.unversioned].map((item) => [item.path, item]))
-    let shallow = false
     for (const path of paths) {
       const item = entries.get(path)
       if (!item || item.conflicted || this.matches(path)) {
@@ -53,8 +52,6 @@ export class SvnIgnore {
       if (operation === 'add' || item.unversioned || item.deleted || item.copied || item.status === 'R') {
         throw new Error(`「${path}」包含已忽略的路径，请取消勾选该目录或先取消忽略`)
       }
-      shallow = true
     }
-    return shallow
   }
 }

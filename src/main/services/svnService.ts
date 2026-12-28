@@ -1,7 +1,11 @@
 import { execFile } from 'child_process'
+import { randomUUID } from 'crypto'
 import fs from 'fs'
 import fsp from 'fs/promises'
+import os from 'os'
+import path from 'path'
 import { promisify } from 'util'
+import iconv from 'iconv-lite'
 import type {
   SvnChangeItem,
   SvnCredentials,
@@ -450,11 +454,32 @@ function toSvnPegPath(relPath: string): string {
   return relPath.includes('@') ? `${relPath}@` : relPath
 }
 
+// Windows svn reads --targets with the system ANSI code page, even when the
+// status XML is UTF-8. Never silently substitute characters in a commit path.
+async function encodeTargetList(text: string): Promise<Buffer> {
+  if (process.platform !== 'win32' || Buffer.byteLength(text) === text.length) {
+    return Buffer.from(text)
+  }
+  const reg = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
+  const { stdout } = await execFileAsync(reg, [
+    'query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage', '/v', 'ACP'
+  ], { windowsHide: true })
+  const codePage = /\bACP\s+REG_SZ\s+(\d+)/i.exec(stdout)?.[1]
+  const encoding = codePage === '65001' ? 'utf8' : `cp${codePage}`
+  if (!codePage || !iconv.encodingExists(encoding)) throw new Error('无法确定 SVN 路径清单的系统编码')
+  const encoded = iconv.encode(text, encoding)
+  if (iconv.decode(encoded, encoding) !== text) {
+    throw new Error(`部分 SVN 路径无法用系统编码 ${encoding} 表示，请检查文件名`)
+  }
+  return encoded
+}
+
 function buildCredentialArgs(credentials?: SvnCredentials): { args: string[]; secrets: string[] } {
   const args: string[] = []
   const secrets: string[] = []
   const username = credentials?.username?.trim()
   const password = credentials?.password
+  if (username || password) args.push('--no-auth-cache')
   if (username) {
     args.push('--username', username)
   }
@@ -482,6 +507,33 @@ export class SvnService {
 
   constructor(executor?: SvnCommandExecutor) {
     this.executor = executor ?? new DefaultSvnExecutor()
+  }
+
+  private async execWithTargets(
+    cwd: string,
+    args: string[],
+    paths: string[],
+    secrets?: string[]
+  ): Promise<ExecSvnResult> {
+    const targets = paths.map((p) => toSvnPegPath(toSafeRelativePath(cwd, p)))
+    // Leave room for the executable, quoting and flags on Windows. A commit must
+    // stay a single transaction even when the selection spans thousands of files.
+    const length = [...args, ...targets].reduce((size, arg) => size + arg.length + 3, 0)
+    if (length < 24_000) {
+      return this.executor.execText(cwd, [...args, '--', ...targets], secrets)
+    }
+    if (targets.some((target) => /[\r\n]/.test(target))) {
+      throw new Error('批量 SVN 操作不支持包含换行符的文件名')
+    }
+    const data = await encodeTargetList(targets.join('\n') + '\n')
+    const file = path.join(os.tmpdir(), `sftp-svn-${randomUUID()}.targets`)
+    const handle = await fsp.open(file, 'wx', 0o600)
+    try {
+      await handle.writeFile(data).finally(() => handle.close())
+      return await this.executor.execText(cwd, [...args, '--targets', file], secrets)
+    } finally {
+      await fsp.rm(file, { force: true })
+    }
   }
 
   public async getStatus(localPath: string): Promise<SvnStatusResult> {
@@ -582,8 +634,7 @@ export class SvnService {
 
   public async add(localPath: string, paths: string[]): Promise<void> {
     if (!paths || paths.length === 0) return
-    const safePaths = paths.map((p) => toSvnPegPath(toSafeRelativePath(localPath, p)))
-    await this.executor.execText(localPath, ['add', '--parents', '--force', '--', ...safePaths])
+    await this.execWithTargets(localPath, ['add', '--parents', '--force'], paths)
   }
 
   public async revert(
@@ -616,21 +667,16 @@ export class SvnService {
     localPath: string,
     message: string,
     paths?: string[],
-    credentials?: SvnCredentials,
-    depth?: 'empty'
+    credentials?: SvnCredentials
   ): Promise<string> {
     const trimmed = message.trim()
     if (!trimmed) {
       throw new Error('提交说明不能为空')
     }
+    if (!paths?.length) throw new Error('请勾选至少一个要提交的 SVN 变更')
     const { args: credArgs, secrets } = buildCredentialArgs(credentials)
-    const args = ['commit', ...credArgs, '-m', trimmed]
-    if (depth) args.push('--depth', depth)
-    if (paths && paths.length > 0) {
-      const safePaths = paths.map((p) => toSvnPegPath(toSafeRelativePath(localPath, p)))
-      args.push('--', ...safePaths)
-    }
-    const res = await this.executor.execText(localPath, args, secrets)
+    const args = ['commit', ...credArgs, '-m', trimmed, '--depth', 'empty']
+    const res = await this.execWithTargets(localPath, args, paths, secrets)
     return (res.stdout || res.stderr || 'SVN 提交成功').trim()
   }
 

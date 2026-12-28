@@ -3,7 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { pathToFileURL } from 'url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectStore } from '../src/main/services/projectStore'
 import { SvnIgnore } from '../src/main/services/svnIgnore'
 import { parseSvnStatusXml } from '../src/main/services/svnService'
@@ -43,7 +43,7 @@ describe('local SVN ignores', () => {
     expect(filtered.changes.map((item) => item.path)).toEqual(['.', 'tmp/y', 'tmp2/x', 'gone'])
     expect(filtered.totalChanges).toBe(5)
     expect(filtered.hasConflicts).toBe(true)
-    expect(rules.checkTargets(status, ['.'], 'commit')).toBe(true)
+    expect(() => rules.checkTargets(status, ['.'], 'commit')).not.toThrow()
     expect(() => rules.checkTargets(status, ['tmp/y'], 'commit')).toThrow()
     expect(() => rules.checkTargets(status, ['new'], 'add')).toThrow()
     expect(() => rules.checkTargets(status, ['gone'], 'commit')).toThrow()
@@ -64,8 +64,111 @@ describe('local SVN ignores', () => {
     expect(reopened.getSvnIgnoredPaths(project.id)).toEqual(['local.ini'])
     expect(reopened.getProjectPublic(project.id)).not.toHaveProperty('svnIgnoredPaths')
     expect(reopened.getSvnIgnoredPaths(reopened.saveProject(input).id)).toEqual([])
+    if (process.platform === 'win32') {
+      reopened.saveProject({ ...project, localPath: project.localPath.toUpperCase() })
+      expect(reopened.getSvnIgnoredPaths(project.id)).toEqual(['local.ini'])
+    }
     reopened.saveProject({ ...project, localPath: tempDir() })
     expect(reopened.getSvnIgnoredPaths(project.id)).toEqual([])
+  })
+
+  it('filters SVN row, directory and revision uploads without changing ordinary sync', async () => {
+    const store = new ProjectStore(tempDir(), cipher)
+    const sync = new SyncOrchestrator(store)
+    const wc = tempDir()
+    const share = tempDir()
+    const remote = (p: string) => path.join(share, 'src', p)
+    fs.mkdirSync(path.join(wc, 'src', 'private'), { recursive: true })
+    for (const p of ['config.ini', 'private/key.txt', 'code.txt', 'sync-only.log']) {
+      fs.writeFileSync(path.join(wc, 'src', p), p)
+    }
+    try {
+      const { id } = sync.saveProject({
+        name: 'test', localPath: wc, remotePath: share,
+        sftp: { protocol: 'smb', host: '', port: 0, username: '', authType: 'password' },
+        sync: { ...DEFAULT_SYNC_CONFIG, autoWatch: false, ignorePatterns: ['*.log'] }
+      })
+      store.setSvnIgnoredPaths(id, ['src/config.ini', 'src/private'])
+      expect(await sync.svnUploadPathToSftp(id, './src/config.ini')).toEqual({ queuedCount: 0 })
+      expect(await sync.svnUploadPathToSftp(id, 'src/private')).toEqual({ queuedCount: 0 })
+      expect(await sync.svnUploadPathToSftp(id, 'src')).toEqual({ queuedCount: 1 })
+      await vi.waitFor(() => expect(fs.readFileSync(remote('code.txt'), 'utf8')).toBe('code.txt'))
+      const paths = ['./src/config.ini', 'src\\private\\key.txt', 'src/code.txt', 'src/sync-only.log']
+      fs.writeFileSync(path.join(wc, 'src', 'code.txt'), 'updated')
+      expect(await sync.svnUploadRevisionToSftp(id, '1', paths)).toEqual({ queuedCount: 1 })
+      await vi.waitFor(() => expect(fs.readFileSync(remote('code.txt'), 'utf8')).toBe('updated'))
+      expect(fs.readdirSync(path.join(share, 'src'))).toEqual(['code.txt'])
+      expect(await sync.uploadPaths(id, ['src/config.ini'])).toEqual({ queuedCount: 1 })
+      await vi.waitFor(() => expect(fs.existsSync(remote('config.ini'))).toBe(true))
+    } finally {
+      await sync.shutdown()
+    }
+  })
+
+  it('rejects stale session credentials before operating on a new working copy', async () => {
+    const sync = new SyncOrchestrator(new ProjectStore(tempDir(), cipher))
+    try {
+      const project = sync.saveProject({
+        name: 'local', localPath: tempDir(), remotePath: '',
+        sftp: { protocol: 'svn', host: '', port: 0, username: '', authType: 'password' },
+        sync: { ...DEFAULT_SYNC_CONFIG }
+      })
+      const old = { localPath: project.localPath, username: 'old-user', password: 'test-only' }
+      sync.saveProject({ ...project, localPath: tempDir() })
+      await expect(sync.svnLog(project.id, 10, old)).rejects.toThrow(/会话凭证/)
+      await expect(sync.svnUpdate(project.id, old)).rejects.toThrow(/会话凭证/)
+      await expect(sync.svnCommit(project.id, 'test', ['src'], old)).rejects.toThrow(/会话凭证/)
+      await expect(sync.svnCheckout(project.id, 'file:///unused', old)).rejects.toThrow(/会话凭证/)
+    } finally {
+      await sync.shutdown()
+    }
+  })
+
+  it.runIf(hasSvn)('leaves unchecked tracked children alone and commits a large new tree atomically', async () => {
+    const repo = tempDir()
+    const wc = tempDir()
+    execFileSync('svnadmin', ['create', repo], { windowsHide: true })
+    const svn = (...args: string[]) => execFileSync('svn', ['--non-interactive', ...args], {
+      cwd: wc, encoding: 'utf8', windowsHide: true
+    })
+    const sync = new SyncOrchestrator(new ProjectStore(tempDir(), cipher))
+    try {
+      const { id } = sync.saveProject({
+        name: 'local', localPath: wc, remotePath: '',
+        sftp: { protocol: 'svn', host: '', port: 0, username: '', authType: 'password' },
+        sync: { ...DEFAULT_SYNC_CONFIG }
+      })
+      await sync.svnCheckout(id, pathToFileURL(repo).href)
+      fs.mkdirSync(path.join(wc, 'src'))
+      fs.writeFileSync(path.join(wc, 'src/local.ini'), 'original')
+      await sync.svnCommit(id, 'initial', ['src'])
+      fs.writeFileSync(path.join(wc, 'src/local.ini'), 'private')
+      svn('propset', 'test:flag', 'first', 'src')
+      await sync.svnCommit(id, 'properties only', ['src'])
+      expect(svn('cat', '^/src/local.ini')).toBe('original')
+      expect((await sync.svnStatus(id)).changes.map((c) => c.path)).toEqual(['src/local.ini'])
+      await sync.svnSetIgnored(id, ['src/local.ini'], true)
+      svn('propset', 'test:flag', 'second', 'src')
+      fs.mkdirSync(path.join(wc, 'new dir', 'nested'), { recursive: true })
+      for (let i = 0; i < 400; i++) {
+        const name = `new dir/nested/${'long-name-'.repeat(7)}${i}.txt`
+        fs.writeFileSync(path.join(wc, name), 'ok')
+      }
+      // Some Windows installations have an ANSI code page without CJK support.
+      const supportsChinese = process.platform !== 'win32' || /REG_SZ\s+(936|65001)\b/.test(
+        execFileSync('reg.exe', ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage', '/v', 'ACP'],
+          { windowsHide: true, encoding: 'utf8' })
+      )
+      const pegFile = `new dir/nested/${supportsChinese ? '配置' : 'config'}@dev.txt`
+      fs.writeFileSync(path.join(wc, pegFile), 'ok')
+      await sync.svnCommit(id, 'bulk import', ['src', 'new dir'])
+      expect(svn('info', '--show-item', 'revision', '^/').trim()).toBe('3')
+      expect(svn('cat', pegFile + '@')).toBe('ok')
+      expect(svn('cat', '^/src/local.ini')).toBe('original')
+      expect((await sync.svnStatus(id)).totalChanges).toBe(0)
+    } finally {
+      await sync.shutdown()
+    }
   })
 
   it.runIf(hasSvn)('excludes ignored files from SVN add, parent commits and change uploads until restored', async () => {

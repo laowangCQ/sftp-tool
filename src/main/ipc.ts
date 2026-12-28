@@ -446,6 +446,9 @@ export function registerIpcHandlers(
   ipcMain.handle('svn:upload-changes', (_e, projectId: string) =>
     orchestrator.svnUploadChangesToSftp(projectId)
   )
+  ipcMain.handle('svn:upload-path', (_e, projectId: string, relPath: string) =>
+    orchestrator.svnUploadPathToSftp(projectId, relPath)
+  )
   ipcMain.handle(
     'svn:upload-revision',
     (_e, projectId: string, revision: string, relPaths: string[]) =>

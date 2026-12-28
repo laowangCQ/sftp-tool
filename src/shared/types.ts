@@ -307,6 +307,8 @@ export interface GitSafeOpResult {
 export type SvnResolveAccept = 'working' | 'base' | 'mine-full' | 'theirs-full'
 
 export interface SvnCredentials {
+  /** Working copy in which the user entered these session credentials. */
+  localPath: string
   username?: string
   password?: string
 }

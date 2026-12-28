@@ -165,12 +165,15 @@ export class ProjectStore {
         ? normalizeSmbPath(input.remotePath)
         : normalizeRemotePath(input.remotePath)
 
-    const localPath = path.resolve(input.localPath.trim())
+    const requestedPath = path.resolve(input.localPath.trim())
+    // Keep the working copy identity stable for case-only edits on Windows.
+    const sameDirectory = existing && path.relative(existing.localPath, requestedPath) === ''
+    const localPath = sameDirectory ? existing.localPath : requestedPath
     const record: StoredProjectRecord = {
       id: existing?.id ?? input.id ?? crypto.randomUUID(),
       name: input.name.trim(),
       localPath,
-      svnIgnoredPaths: existing?.localPath === localPath ? existing.svnIgnoredPaths : undefined,
+      svnIgnoredPaths: sameDirectory ? existing.svnIgnoredPaths : undefined,
       remotePath: normalizedRemotePath,
       sftp: {
         protocol,

@@ -63,7 +63,7 @@ import {
   saveMarkdownImage,
   writeLocalTextFile
 } from './localFiles'
-import { resolveLocalPath } from './pathUtils'
+import { assertRealPathInsideRoot, resolveLocalPath, toPosixRelPath } from './pathUtils'
 import type { ProjectStore } from './projectStore'
 import {
   applyImportBundle,
@@ -1604,6 +1604,14 @@ export class SyncOrchestrator extends EventEmitter {
 
   // ==================== SVN Operations ====================
 
+  private svnProject(projectId: string, credentials?: SvnCredentials): ProjectConfig {
+    const project = this.requirePublicProject(projectId)
+    if (credentials && credentials.localPath !== project.localPath) {
+      throw new Error('工作副本已更改，请重新输入 SVN 会话凭证')
+    }
+    return project
+  }
+
   private svnIgnoreFor(project: ProjectConfig): SvnIgnore {
     if (this.requirePublicProject(project.id).localPath !== project.localPath) {
       throw new Error('项目目录已更改，请刷新 SVN 变更')
@@ -1647,7 +1655,7 @@ export class SyncOrchestrator extends EventEmitter {
     repoUrl: string,
     credentials?: SvnCredentials
   ): Promise<SvnSafeOpResult> {
-    const project = this.requireProjectWithSecret(projectId)
+    const project = this.svnProject(projectId, credentials)
     const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, 'SVN Checkout')
     const output = await this.svn.checkout(project.localPath, repoUrl, credentials)
     this.pushLog(projectId, {
@@ -1670,7 +1678,7 @@ export class SyncOrchestrator extends EventEmitter {
     projectId: string,
     credentials?: SvnCredentials
   ): Promise<SvnSafeOpResult> {
-    const project = this.requireProjectWithSecret(projectId)
+    const project = this.svnProject(projectId, credentials)
     const sftpAutoPaused = this.autoPauseSftpBeforeGitOp(projectId, 'SVN Update')
     const output = await this.svn.update(project.localPath, credentials)
     this.pushLog(projectId, {
@@ -1725,22 +1733,24 @@ export class SyncOrchestrator extends EventEmitter {
     paths?: string[],
     credentials?: SvnCredentials
   ): Promise<{ output: string }> {
-    const project = this.requireProjectWithSecret(projectId)
+    const project = this.svnProject(projectId, credentials)
     if (!paths?.length) throw new Error('请勾选至少一个要提交的 SVN 变更')
     if (!message.trim()) throw new Error('提交说明不能为空')
     const status = await this.svn.getStatus(project.localPath)
     const rules = this.svnIgnoreFor(project)
-    const shallow = rules.checkTargets(status, paths, 'commit')
+    rules.checkTargets(status, paths, 'commit')
     const unversionedSet = new Set(status.unversioned.map((u) => u.path))
     const toAdd = paths.filter((p) => unversionedSet.has(p))
     const targets = new Set(paths)
     if (toAdd.length > 0) {
       await this.svn.add(project.localPath, toAdd)
-      // With shallow commits, explicitly include files just added under selected new directories.
-      if (shallow) {
+      // SVN initially lists an unversioned directory as one row. Only expand
+      // newly added directories, never tracked parents with unchecked children.
+      const newDirs = toAdd.filter((p) => fs.lstatSync(resolveLocalPath(project.localPath, p)).isDirectory())
+      if (newDirs.length) {
         const added = await this.svn.getStatus(project.localPath)
         for (const item of added.changes) {
-          if (item.status === 'A' && toAdd.some((p) => item.path.startsWith(p + '/'))) {
+          if (item.status === 'A' && newDirs.some((p) => item.path.startsWith(p + '/'))) {
             targets.add(item.path)
           }
         }
@@ -1749,9 +1759,7 @@ export class SyncOrchestrator extends EventEmitter {
         throw new Error('SVN 忽略规则已更改，请刷新后重新提交')
       }
     }
-    const output = await this.svn.commit(
-      project.localPath, message, [...targets], credentials, shallow ? 'empty' : undefined
-    )
+    const output = await this.svn.commit(project.localPath, message, [...targets], credentials)
     this.pushLog(projectId, {
       direction: 'system',
       level: 'success',
@@ -1792,7 +1800,7 @@ export class SyncOrchestrator extends EventEmitter {
     limit = 50,
     credentials?: SvnCredentials
   ): Promise<SvnLogEntry[]> {
-    const project = this.requireProjectWithSecret(projectId)
+    const project = this.svnProject(projectId, credentials)
     return this.svn.getLog(project.localPath, limit, credentials)
   }
 
@@ -1832,44 +1840,27 @@ export class SyncOrchestrator extends EventEmitter {
       throw new Error('当前项目不是 SVN 工作副本')
     }
 
-    const rules = this.svnIgnoreFor(project)
-    const candidates = new Set<string>()
-    for (const item of [...status.changes, ...status.unversioned]) {
-      if (item.deleted || rules.matches(item.path)) continue
-      if (rt.ignoreEngine.isIgnored(item.path, false)) continue
-      try {
-        const abs = resolveLocalPath(project.localPath, item.path)
-        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-          candidates.add(item.path)
-        }
-      } catch {
-        // skip invalid
-      }
+    const paths = [...status.changes, ...status.unversioned]
+      .filter((item) => !item.deleted)
+      .map((item) => item.path)
+    return this.queueSvnFiles(project, rt, paths, 'SVN 变更')
+  }
+
+  public async svnUploadPathToSftp(
+    projectId: string,
+    relPath: string
+  ): Promise<{ queuedCount: number }> {
+    const project = this.requireProjectWithSecret(projectId)
+    if (!isRemoteSyncProtocol(project.sftp.protocol)) {
+      throw new Error('本地项目未配置远程同步目标')
     }
-
-    if (candidates.size === 0) {
-      return { queuedCount: 0 }
-    }
-
-    if (this.sftp.getState(projectId).state !== 'connected') {
-      await this.sftp.connect(project)
-    }
-
-    if (rt.queue.getStatus().paused) {
-      rt.queue.setPaused(false)
-    }
-
-    for (const rel of candidates) {
-      rt.queue.enqueue(rel, 'upload', { force: true, bypassBurstCheck: true })
-    }
-
-    this.pushLog(projectId, {
-      direction: 'system',
-      level: 'info',
-      message: `SVN → SFTP：已将 ${candidates.size} 个 SVN 变更文件加入上传队列`
-    })
-
-    return { queuedCount: candidates.size }
+    const rt = this.ensureRuntime(project)
+    const abs = resolveLocalPath(project.localPath, relPath)
+    const rel = toPosixRelPath(project.localPath, abs)
+    if (!rel || this.svnIgnoreFor(project).matches(rel)) return { queuedCount: 0 }
+    assertRealPathInsideRoot(project.localPath, abs)
+    const files = await collectLocalFilesRecursive(project.localPath, rel, rt.ignoreEngine)
+    return this.queueSvnFiles(project, rt, files, 'SVN 工作副本')
   }
 
   public async svnUploadRevisionToSftp(
@@ -1881,43 +1872,51 @@ export class SyncOrchestrator extends EventEmitter {
     if (!isRemoteSyncProtocol(project.sftp.protocol)) {
       throw new Error('本地项目未配置远程同步目标')
     }
-    const rt = this.ensureRuntime(project)
+    return this.queueSvnFiles(project, this.ensureRuntime(project), relPaths, `SVN r${revision}`)
+  }
 
+  // All SVN upload entry points share this filter. The regular file sync queue
+  // and editor still use only the project's file sync rules.
+  private async queueSvnFiles(
+    project: ProjectConfig,
+    rt: ProjectRuntime,
+    paths: string[],
+    source: string
+  ): Promise<{ queuedCount: number }> {
+    const projectId = project.id
+    if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')
+    const rules = this.svnIgnoreFor(project)
     const candidates = new Set<string>()
-    for (const rel of relPaths) {
-      if (!rel || rel === '.') continue
-      if (rt.ignoreEngine.isIgnored(rel, false)) continue
+    for (const raw of paths) {
       try {
-        const abs = resolveLocalPath(project.localPath, rel)
-        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-          candidates.add(rel)
-        }
+        const abs = resolveLocalPath(project.localPath, raw)
+        const rel = toPosixRelPath(project.localPath, abs)
+        if (!rel || rules.matches(rel) || rt.ignoreEngine.isIgnored(rel, false)) continue
+        if (fs.lstatSync(abs).isFile()) candidates.add(rel)
       } catch {
-        // skip missing or invalid files
+        // Missing files and paths outside the working copy are not uploadable.
       }
     }
-
-    if (candidates.size === 0) {
-      return { queuedCount: 0 }
-    }
+    if (!candidates.size) return { queuedCount: 0 }
 
     if (this.sftp.getState(projectId).state !== 'connected') {
       await this.sftp.connect(project)
+      if (this.runtimes.get(projectId) !== rt) throw new Error('项目连接已更改，请重新上传')
+      const current = this.svnIgnoreFor(project)
+      for (const rel of candidates) {
+        if (current.matches(rel)) candidates.delete(rel)
+      }
+      if (!candidates.size) return { queuedCount: 0 }
     }
-    if (rt.queue.getStatus().paused) {
-      rt.queue.setPaused(false)
-    }
-
+    if (rt.queue.getStatus().paused) rt.queue.setPaused(false)
     for (const rel of candidates) {
       rt.queue.enqueue(rel, 'upload', { force: true, bypassBurstCheck: true })
     }
-
     this.pushLog(projectId, {
       direction: 'system',
       level: 'info',
-      message: `SVN r${revision} → SFTP：已将 ${candidates.size} 个文件加入上传队列`
+      message: `${source} → ${protocolLabel(project.sftp)}：已将 ${candidates.size} 个文件加入上传队列`
     })
-
     return { queuedCount: candidates.size }
   }
 

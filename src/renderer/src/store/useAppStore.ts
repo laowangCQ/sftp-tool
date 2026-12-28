@@ -113,10 +113,25 @@ function projectSelection(state: AppStore, projects: ProjectConfig[], id: string
   const previous = state.projects.find((p) => p.id === state.selectedProjectId)
   const project = projects.find((p) => p.id === id)
   const protocol = project?.sftp.protocol ?? 'sftp'
-  const unchanged = previous?.id === id && (previous.sftp.protocol ?? 'sftp') === protocol
+  const sameDirectory = previous && previous.id === id && previous.localPath === project?.localPath
+  // Every mode supports the editor. Keep the active tab and its undo history.
+  const keepView = sameDirectory &&
+    (state.activeView === 'editor' || (previous.sftp.protocol ?? 'sftp') === protocol)
   const defaultView = isLocalOnlyProtocol(protocol) ? protocol : 'files'
-  const activeView: AppStore['activeView'] = unchanged ? state.activeView : defaultView
-  return { projects, selectedProjectId: id, activeView }
+  const activeView: AppStore['activeView'] = keepView ? state.activeView : defaultView
+  const selection = { projects, selectedProjectId: id, activeView }
+  if (projects === state.projects) return selection
+
+  const roots = new Map(projects.map((p) => [p.id, p.localPath]))
+  const changed = state.projects.filter((p) => roots.get(p.id) !== p.localPath)
+  if (!changed.length) return selection
+  const svnStatusByProject = { ...state.svnStatusByProject }
+  const activeEditorPathByProject = { ...state.activeEditorPathByProject }
+  for (const p of changed) {
+    delete svnStatusByProject[p.id]
+    delete activeEditorPathByProject[p.id]
+  }
+  return { ...selection, svnStatusByProject, activeEditorPathByProject }
 }
 
 export const useAppStore = create<AppStore>((set, get) => ({

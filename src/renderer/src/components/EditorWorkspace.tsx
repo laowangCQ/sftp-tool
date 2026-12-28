@@ -92,6 +92,10 @@ interface OpenTab {
   error?: string
 }
 
+// Only dirty buffers survive view changes, in this renderer session. Never
+// restore a buffer into a different working copy with the same relative path.
+const draftsByWorkspace = new Map<string, OpenTab[]>()
+
 interface TocHeading {
   id: string
   level: number
@@ -273,7 +277,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
   } | null>(null)
 
   // ==================== Open Tabs & Editor State ====================
-  const [tabs, setTabs] = useState<OpenTab[]>([])
+  const draftKey = JSON.stringify([project.id, project.localPath])
+  const [tabs, setTabs] = useState<OpenTab[]>(() => draftsByWorkspace.get(draftKey) ?? [])
   const [saving, setSaving] = useState(false)
   const [pastingImage, setPastingImage] = useState(false)
   const [dragOver, setDragOver] = useState(false)
@@ -390,15 +395,11 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
     setNamePatternDraft(settings.markdownImageNamePattern || '{YYYY}{MM}{DD}{HH}{mm}{ss}-{rand6}')
   }, [settings.markdownImageNamePattern])
 
-  // Reset workspace state when switching projects
   useEffect(() => {
-    setDirMap({})
-    setExpandedDirs(new Set())
-    setSelectedFolder('')
-    setTabs([])
-    setSearchQuery('')
-    setCreateMode(null)
-  }, [project.id])
+    const dirty = tabs.filter((t) => t.loaded && !t.isBinary && t.content !== t.savedContent)
+    if (dirty.length) draftsByWorkspace.set(draftKey, dirty)
+    else draftsByWorkspace.delete(draftKey)
+  }, [draftKey, tabs])
 
   // ==================== Load Directory Helpers ====================
 
