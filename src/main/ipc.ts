@@ -384,6 +384,11 @@ export function registerIpcHandlers(
   // SVN Operations
   ipcMain.handle('svn:status', (_e, projectId: string) => orchestrator.svnStatus(projectId))
   ipcMain.handle(
+    'svn:set-ignored',
+    (_e, projectId: string, paths: string[], ignored: boolean) =>
+      orchestrator.svnSetIgnored(projectId, paths, ignored)
+  )
+  ipcMain.handle(
     'svn:checkout',
     (_e, projectId: string, repoUrl: string, credentials?: SvnCredentials) =>
       orchestrator.svnCheckout(projectId, repoUrl, credentials)

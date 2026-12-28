@@ -616,7 +616,8 @@ export class SvnService {
     localPath: string,
     message: string,
     paths?: string[],
-    credentials?: SvnCredentials
+    credentials?: SvnCredentials,
+    depth?: 'empty'
   ): Promise<string> {
     const trimmed = message.trim()
     if (!trimmed) {
@@ -624,6 +625,7 @@ export class SvnService {
     }
     const { args: credArgs, secrets } = buildCredentialArgs(credentials)
     const args = ['commit', ...credArgs, '-m', trimmed]
+    if (depth) args.push('--depth', depth)
     if (paths && paths.length > 0) {
       const safePaths = paths.map((p) => toSvnPegPath(toSafeRelativePath(localPath, p)))
       args.push('--', ...safePaths)

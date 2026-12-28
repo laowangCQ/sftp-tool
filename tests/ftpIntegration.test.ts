@@ -156,18 +156,20 @@ describe.skipIf(!hasFtpServer)('Passive FTP integration', () => {
     await expect(app.deleteRemote(id, '', true)).rejects.toThrow(/根目录/)
   })
 
-  it('reconnects after idle timeout, watches changes and detaches on a switch to SFTP', async () => {
+  it.each(['sftp', 'svn'] as const)('reconnects after idle timeout, watches changes and detaches on a switch to %s', async (protocol) => {
     const { app, input, local, remote } = await startServer()
     const project = app.saveProject({ ...input, sync: { ...input.sync, autoWatch: true } })
     const { id } = project
     await app.connectProject(id)
+    expect(app.getRuntimeStatus(id).watching).toBe(false)
+    await app.setWatchEnabled(id, true)
     await vi.waitFor(() => expect(app.getRuntimeStatus(id).connectionState).toBe('reconnecting'), { timeout: 7500 })
     await vi.waitFor(() => expect(app.getRuntimeStatus(id).connectionState).toBe('connected'), { timeout: 5000 })
     fs.writeFileSync(path.join(local, 'watch.txt'), 'sync')
     await vi.waitFor(() => {
       expect(fs.readFileSync(path.join(remote, 'site/watch.txt'), 'utf8')).toBe('sync')
     }, { timeout: 5000 })
-    app.saveProject({ ...project, sftp: { ...project.sftp, protocol: 'sftp', port: 22 } })
+    app.saveProject({ ...project, sftp: { ...project.sftp, protocol, port: 22 } })
     expect(app.getRuntimeStatus(id)).toMatchObject({ connectionState: 'disconnected', watching: false })
     expect(app.listProjects()[0].sftp.hasSecret).toBe(false)
   })

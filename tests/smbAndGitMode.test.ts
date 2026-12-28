@@ -1,3 +1,5 @@
+import { execFileSync, spawnSync } from 'child_process'
+import { pathToFileURL } from 'url'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -166,38 +168,40 @@ describe('SMB sync, remote ignore, directory download, and decoupled watch', () 
   })
 })
 
-describe('Pure Git mode store and import/export', () => {
-  it('saves, exports, and imports pure Git and SMB projects cleanly', () => {
-    const srcStore = new ProjectStore(makeTempDir('gitmode-src-'), mockCipher)
-    const dstStore = new ProjectStore(makeTempDir('gitmode-dst-'), mockCipher)
-    const gitDir = makeTempDir('gitmode-repo-')
-    const smbDir = makeTempDir('gitmode-smb-')
+describe('Local project modes', () => {
+  it.each(['git', 'svn'] as const)('persists and transfers %s alongside SMB', (protocol) => {
+    const srcStore = new ProjectStore(makeTempDir('localmode-src-'), mockCipher)
+    const dstStore = new ProjectStore(makeTempDir('localmode-dst-'), mockCipher)
+    const localDir = makeTempDir('localmode-repo-')
+    const smbDir = makeTempDir('localmode-smb-')
 
-    const gitProj = srcStore.saveProject({
-      name: 'Local Git Only',
-      localPath: gitDir,
+    const localProj = srcStore.saveProject({
+      name: `Local ${protocol}`,
+      localPath: localDir,
       remotePath: '/should-be-cleared',
       sftp: {
-        protocol: 'git',
+        protocol,
         host: 'ignored.host',
         port: 22,
         username: 'root',
         authType: 'password',
         secret: 'ignored-secret'
       },
-      sync: { ...DEFAULT_SYNC_CONFIG, autoWatch: true, autoConnectOnStartup: true }
+      sync: { ...DEFAULT_SYNC_CONFIG, autoWatch: true, autoConnectOnStartup: true, deleteRemote: true }
     })
 
-    expect(gitProj.sftp.protocol).toBe('git')
-    expect(gitProj.sftp.host).toBe('')
-    expect(gitProj.remotePath).toBe('')
-    expect(gitProj.sftp.hasSecret).toBe(false)
-    expect(gitProj.sync.autoWatch).toBe(false)
-    expect(gitProj.sync.autoConnectOnStartup).toBe(false)
+    expect(localProj.sftp.protocol).toBe(protocol)
+    expect(localProj.sftp.host).toBe('')
+    expect(localProj.remotePath).toBe('')
+    expect(localProj.sftp.hasSecret).toBe(false)
+    expect(localProj.sftp.port).toBe(0)
+    expect(localProj.sync.deleteRemote).toBe(false)
+    expect(localProj.sync.autoWatch).toBe(false)
+    expect(localProj.sync.autoConnectOnStartup).toBe(false)
 
     const smbProj = srcStore.saveProject({
       name: 'NAS Share',
-      localPath: gitDir,
+      localPath: localDir,
       remotePath: smbDir,
       sftp: {
         protocol: 'smb',
@@ -212,7 +216,7 @@ describe('Pure Git mode store and import/export', () => {
     const { json } = buildExportBundleJson(
       srcStore,
       {
-        projectIds: [gitProj.id, smbProj.id],
+        projectIds: [localProj.id, smbProj.id],
         mode: 'sanitized',
         includeSettings: false,
         includeLocalPaths: true
@@ -223,8 +227,17 @@ describe('Pure Git mode store and import/export', () => {
     const preview = previewImportBundle(dstStore, 'bundle.json', json)
     expect(preview.error).toBeUndefined()
     expect(preview.projects).toHaveLength(2)
-    expect(preview.projects[0].protocol).toBe('git')
+    expect(preview.projects[0].protocol).toBe(protocol)
     expect(preview.projects[1].protocol).toBe('smb')
+    const existing = dstStore.saveProject({
+      ...localProj,
+      name: 'Same local path',
+      sftp: { ...localProj.sftp, protocol: protocol === 'git' ? 'svn' : 'git' }
+    })
+    expect(previewImportBundle(dstStore, 'bundle.json', json).projects[0].conflictWith).toBeUndefined()
+    dstStore.saveProject({ ...existing, sftp: localProj.sftp })
+    expect(previewImportBundle(dstStore, 'bundle.json', json).projects[0].conflictWith?.reason).toBe('target')
+    dstStore.deleteProject(existing.id)
 
     const applied = applyImportBundle(
       dstStore,
@@ -241,6 +254,65 @@ describe('Pure Git mode store and import/export', () => {
       (patch) => dstStore.saveSettings(patch)
     )
     expect(applied.importedCount).toBe(2)
-    expect(dstStore.listProjects().map((p) => p.sftp.protocol)).toEqual(['git', 'smb'])
+    expect(dstStore.listProjects().map((p) => p.sftp.protocol)).toEqual([protocol, 'smb'])
+  })
+
+  it('keeps an old Git project until explicitly edited and blocks remote sync in SVN mode', async () => {
+    const dir = makeTempDir('localmode-store-')
+    const store = new ProjectStore(dir, mockCipher)
+    const original = store.saveProject({
+      name: 'Legacy',
+      localPath: makeTempDir('localmode-wc-'),
+      remotePath: '',
+      sftp: { protocol: 'git', host: '', port: 0, username: '', authType: 'password' },
+      sync: { ...DEFAULT_SYNC_CONFIG }
+    })
+    const reopened = new ProjectStore(dir, mockCipher)
+    expect(reopened.listProjects()[0].sftp.protocol).toBe('git')
+    const sync = new SyncOrchestrator(reopened)
+    try {
+      const saved = sync.saveProject({ ...original, sftp: { ...original.sftp, protocol: 'svn' } })
+      expect(saved.id).toBe(original.id)
+      expect(new ProjectStore(dir, mockCipher).listProjects()).toEqual([saved])
+      await sync.connectStartupProjects()
+      await expect(sync.connectProject(saved.id)).rejects.toThrow(/本地项目/)
+      await expect(sync.setWatchEnabled(saved.id, true)).rejects.toThrow(/本地项目/)
+      await expect(sync.svnUploadChangesToSftp(saved.id)).rejects.toThrow(/本地项目/)
+      await expect(sync.uploadPaths(saved.id, ['file.txt'])).rejects.toThrow(/本地项目/)
+      expect(sync.getQueue(saved.id)).toEqual([])
+      expect(sync.getRuntimeStatus(saved.id)).toMatchObject({
+        connectionState: 'disconnected', watching: false
+      })
+    } finally {
+      await sync.shutdown()
+    }
+  })
+
+  const hasSvn = ['svn', 'svnadmin'].every(
+    (cmd) => spawnSync(cmd, ['--version', '--quiet'], { windowsHide: true }).status === 0
+  )
+  it.runIf(hasSvn)('checks out an empty local SVN repository and recognizes the working copy', async () => {
+    const repo = makeTempDir('svn-repo-')
+    execFileSync('svnadmin', ['create', repo], { windowsHide: true })
+    const store = new ProjectStore(makeTempDir('svn-store-'), mockCipher)
+    const sync = new SyncOrchestrator(store)
+    try {
+      const { id, localPath } = sync.saveProject({
+        name: 'SVN',
+        localPath: makeTempDir('svn-wc-'),
+        remotePath: '',
+        sftp: { protocol: 'svn', host: '', port: 0, username: '', authType: 'password' },
+        sync: { ...DEFAULT_SYNC_CONFIG }
+      })
+      expect((await sync.svnStatus(id)).isWorkingCopy).toBe(false)
+      await sync.svnCheckout(id, pathToFileURL(repo).href)
+      fs.writeFileSync(path.join(localPath, 'example.txt'), 'hello')
+      const status = await sync.svnStatus(id)
+      expect(status.isWorkingCopy).toBe(true)
+      expect(status.unversioned.map((item) => item.path)).toEqual(['example.txt'])
+      expect(sync.getQueue(id)).toEqual([])
+    } finally {
+      await sync.shutdown()
+    }
   })
 })

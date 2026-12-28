@@ -32,6 +32,7 @@ import {
 type TransferClient = SftpClient | FtpClient | SmbClient
 
 function createClient(config: SftpConnectionConfig): TransferClient {
+  if (!isRemoteSyncProtocol(config.protocol)) throw new Error('本地项目无需连接同步服务器')
   if (config.protocol === 'ftp') return new FtpClient()
   if (config.protocol === 'smb') return new SmbClient()
   return new SftpClient()
@@ -173,7 +174,7 @@ export class SftpManager extends EventEmitter {
     remotePath: string
   ): Promise<{ ok: boolean; message: string; remoteExists?: boolean }> {
     if (!isRemoteSyncProtocol(sftp.protocol)) {
-      return { ok: true, remoteExists: false, message: '纯 Git 项目无需远程连接。' }
+      return { ok: true, remoteExists: false, message: '本地项目无需连接同步服务器。' }
     }
     const client = createClient(sftp)
     try {
@@ -210,7 +211,7 @@ export class SftpManager extends EventEmitter {
 
   public async connect(project: ProjectConfig): Promise<void> {
     if (!isRemoteSyncProtocol(project.sftp.protocol)) {
-      throw new Error('纯 Git 项目无需连接远程服务器')
+      throw new Error('本地项目无需连接同步服务器')
     }
     let session = this.sessions.get(project.id)
     const oldClient = session?.client

@@ -249,7 +249,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
   } = useAppStore()
 
   const activeRelPath = activeEditorPathByProject[project.id] ?? null
-  const isConnected = status?.connectionState === 'connected'
+  const isRemoteSync = isRemoteSyncProtocol(project.sftp.protocol)
+  const isConnected = isRemoteSync && status?.connectionState === 'connected'
   const badges = badgesByProject[project.id] ?? {}
 
   // ==================== Hierarchical File Tree State ====================
@@ -2205,7 +2206,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
                   <FolderPlus className="w-3.5 h-3.5 text-ios-blue" />
                   在此新建文件夹
                 </button>
-                {isRemoteSyncProtocol(project.sftp.protocol) && (
+                {isRemoteSync && (
                   <button
                     type="button"
                     disabled={!isConnected}
@@ -2231,7 +2232,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({ project, statu
                   <PenLine className="w-3.5 h-3.5 text-ios-blue" />
                   打开编辑
                 </button>
-                {isRemoteSyncProtocol(project.sftp.protocol) && (
+                {isRemoteSync && (
                   <>
                     <button
                       type="button"

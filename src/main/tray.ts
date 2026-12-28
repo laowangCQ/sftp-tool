@@ -1,6 +1,7 @@
 import fs from 'fs'
 import { join } from 'path'
 import { Menu, Notification, Tray, app, nativeImage, type BrowserWindow } from 'electron'
+import { isLocalOnlyProtocol, protocolLabel } from '../shared/types'
 import type { SyncOrchestrator } from './services/syncOrchestrator'
 
 const IS_MAC = process.platform === 'darwin'
@@ -256,9 +257,9 @@ export class TrayManager {
       projects.length === 0
         ? [{ label: '暂无项目', enabled: false }]
         : projects.map((proj) => {
-            if (proj.sftp.protocol === 'git') {
+            if (isLocalOnlyProtocol(proj.sftp.protocol)) {
               return {
-                label: `${proj.name} [纯 Git]`,
+                label: `${proj.name} [${protocolLabel(proj.sftp)}]`,
                 enabled: false
               }
             }

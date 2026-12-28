@@ -324,6 +324,8 @@ export const api = {
   // SVN Operations
   svnStatus: (projectId: string): Promise<SvnStatusResult> =>
     ipcRenderer.invoke('svn:status', projectId),
+  svnSetIgnored: (projectId: string, paths: string[], ignored: boolean): Promise<SvnStatusResult> =>
+    ipcRenderer.invoke('svn:set-ignored', projectId, paths, ignored),
   svnCheckout: (
     projectId: string,
     repoUrl: string,

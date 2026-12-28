@@ -4,13 +4,14 @@ import {
   ArrowUpFromLine,
   FolderGit2,
   HardDrive,
+  Layers,
   Pencil,
   Plus,
   Server,
   Trash2,
   Zap
 } from 'lucide-react'
-import { isRemoteSyncProtocol, protocolLabel } from '@shared/types'
+import { isLocalOnlyProtocol, protocolLabel } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 
 export const ProjectSidebar: React.FC = () => {
@@ -28,7 +29,7 @@ export const ProjectSidebar: React.FC = () => {
 
   const handleDelete = (e: React.MouseEvent, id: string, name: string) => {
     e.stopPropagation()
-    if (window.confirm(`确定要删除项目「${name}」吗？（仅移除同步配置，不会删除本地或远程文件）`)) {
+    if (window.confirm(`确定要删除项目「${name}」吗？（仅移除项目配置，不会删除本地或远程文件）`)) {
       void deleteProject(id)
     }
   }
@@ -54,7 +55,7 @@ export const ProjectSidebar: React.FC = () => {
             <div className="w-11 h-11 rounded-2xl bg-ios-fill flex items-center justify-center mx-auto mb-2.5">
               <FolderGit2 className="w-5 h-5 text-ios-tertiary" />
             </div>
-            <p className="text-xs text-ios-secondary mb-3">暂无同步项目</p>
+            <p className="text-xs text-ios-secondary mb-3">暂无项目</p>
             <button
               onClick={openNewProjectModal}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-ios-blue hover:brightness-110 text-white shadow-sm transition"
@@ -72,9 +73,9 @@ export const ProjectSidebar: React.FC = () => {
             const activeJobs = (st?.activeCount ?? 0) + (st?.pendingCount ?? 0)
 
             const proto = proj.sftp.protocol ?? 'sftp'
-            const isGitOnly = !isRemoteSyncProtocol(proto)
+            const isLocal = isLocalOnlyProtocol(proto)
             const isSmb = proto === 'smb'
-            const dotClass = isGitOnly
+            const dotClass = isLocal
               ? 'bg-ios-blue/70'
               : conn === 'error' || (st?.failedCount ?? 0) > 0
                 ? 'bg-ios-red'
@@ -104,7 +105,7 @@ export const ProjectSidebar: React.FC = () => {
                       } ${dotClass}`}
                     />
                     <span className="text-[13px] font-medium truncate">{proj.name}</span>
-                    {!isGitOnly && proj.sync.autoConnectOnStartup && (
+                    {!isLocal && proj.sync.autoConnectOnStartup && (
                       <span
                         title="已开启启动时自动连接"
                         className={`shrink-0 ${selected ? 'text-white/85' : 'text-ios-blue'}`}
@@ -148,7 +149,9 @@ export const ProjectSidebar: React.FC = () => {
                   }`}
                 >
                   <span className="inline-flex items-center gap-1 truncate">
-                    {isGitOnly ? (
+                    {proto === 'svn' ? (
+                      <Layers className="w-3 h-3 shrink-0 opacity-75" />
+                    ) : proto === 'git' ? (
                       <FolderGit2 className="w-3 h-3 shrink-0 opacity-75" />
                     ) : isSmb ? (
                       <HardDrive className="w-3 h-3 shrink-0 opacity-75" />
@@ -156,8 +159,8 @@ export const ProjectSidebar: React.FC = () => {
                       <Server className="w-3 h-3 shrink-0 opacity-75" />
                     )}
                     <span className="truncate font-mono">
-                      {isGitOnly
-                        ? `纯 Git · ${proj.localPath.split(/[\\/]/).filter(Boolean).pop() || proj.localPath}`
+                      {isLocal
+                        ? `${protocolLabel(proj.sftp)} · ${proj.localPath.split(/[\\/]/).filter(Boolean).pop() || proj.localPath}`
                         : isSmb
                           ? `SMB · ${proj.remotePath}`
                           : `${protocolLabel(proj.sftp)} · ${proj.sftp.host}`}

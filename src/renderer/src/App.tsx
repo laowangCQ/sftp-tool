@@ -32,7 +32,6 @@ export default function App(): React.ReactElement {
     statuses,
     settings,
     activeView,
-    setActiveView,
     toast,
     init,
     openNewProjectModal,
@@ -61,15 +60,7 @@ export default function App(): React.ReactElement {
   const activeProject = projects.find((p) => p.id === selectedProjectId) ?? null
   const activeStatus = activeProject ? statuses[activeProject.id] : undefined
   const activeProtocol = activeProject?.sftp.protocol ?? 'sftp'
-  const isGitOnly = activeProtocol === 'git'
   const isSftp = activeProtocol === 'sftp'
-  useEffect(() => {
-    if (!isSftp && activeView === 'terminal') {
-      setActiveView(isGitOnly ? 'git' : 'files')
-    } else if (isGitOnly && activeView === 'files') {
-      setActiveView('git')
-    }
-  }, [isSftp, isGitOnly, activeView, setActiveView])
 
   return (
     <div className="h-screen w-screen flex flex-col bg-ios-bg text-ios-label overflow-hidden border border-ios-border/60">
@@ -81,8 +72,8 @@ export default function App(): React.ReactElement {
         <main className="flex-1 min-w-0 flex flex-col min-h-0 p-3 gap-3">
           {activeProject ? (
             activeView === 'svn' ? (
-              <SvnWorkspace project={activeProject} status={activeStatus} />
-            ) : activeView === 'git' || (isGitOnly && activeView !== 'editor') ? (
+              <SvnWorkspace key={activeProject.id} project={activeProject} status={activeStatus} />
+            ) : activeView === 'git' ? (
               <GitWorkspace project={activeProject} status={activeStatus} />
             ) : activeView === 'editor' ? (
               <EditorWorkspace project={activeProject} status={activeStatus} />
@@ -105,7 +96,7 @@ export default function App(): React.ReactElement {
                     欢迎使用 SFTP Auto-Sync
                   </h1>
                   <p className="text-[13px] text-ios-secondary leading-relaxed">
-                    支持 SFTP、FTP、SMB 挂载盘同步以及纯 Git 本地仓库管理。本地文件修改后，可按需开启自动监听上传。
+                    通过 SFTP、FTP 或 SMB 同步文件，也可以直接打开本地 Git 仓库或 SVN 工作副本，编辑代码并管理版本。
                   </p>
                 </div>
 
@@ -136,7 +127,7 @@ export default function App(): React.ReactElement {
                     className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-ios-blue hover:brightness-110 text-white text-sm font-medium shadow-md shadow-[#007aff]/25 transition active:scale-[0.98]"
                   >
                     <FolderPlus className="w-4 h-4" />
-                    新建同步项目
+                    新建项目
                   </button>
                   <button
                     onClick={openImportModal}

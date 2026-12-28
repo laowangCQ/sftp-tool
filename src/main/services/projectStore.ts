@@ -4,7 +4,9 @@ import path from 'path'
 import {
   DEFAULT_SYNC_CONFIG,
   defaultPort,
+  isLocalOnlyProtocol,
   isNetworkProtocol,
+  isTransferProtocol,
   sameLogin,
   type AppSettings,
   type ProjectConfig,
@@ -19,6 +21,7 @@ export interface SecretCipher {
 }
 
 interface StoredProjectRecord extends Omit<ProjectConfig, 'sftp'> {
+  svnIgnoredPaths?: string[]
   sftp: Omit<SftpConnectionConfig, 'secret' | 'hasSecret'> & {
     encryptedSecret?: string
   }
@@ -84,8 +87,9 @@ export class ProjectStore {
   }
 
   private toPublicProject(record: StoredProjectRecord): ProjectConfig {
+    const { svnIgnoredPaths: _localRules, ...project } = record
     return {
-      ...record,
+      ...project,
       sftp: {
         protocol: record.sftp.protocol ?? 'sftp',
         host: record.sftp.host,
@@ -138,7 +142,7 @@ export class ProjectStore {
     const existing = existingIdx >= 0 ? this.data.projects[existingIdx] : undefined
 
     const protocol = input.sftp.protocol ?? 'sftp'
-    if (protocol !== 'sftp' && protocol !== 'ftp' && protocol !== 'smb' && protocol !== 'git') {
+    if (!isTransferProtocol(protocol)) {
       throw new Error('不支持的传输协议')
     }
     if (protocol === 'ftp' && input.sftp.authType !== 'password') {
@@ -154,17 +158,19 @@ export class ProjectStore {
       encryptedSecret = undefined
     }
 
-    const normalizedRemotePath =
-      protocol === 'git'
-        ? ''
-        : protocol === 'smb'
-          ? normalizeSmbPath(input.remotePath)
-          : normalizeRemotePath(input.remotePath)
+    const isLocal = isLocalOnlyProtocol(protocol)
+    const normalizedRemotePath = isLocal
+      ? ''
+      : protocol === 'smb'
+        ? normalizeSmbPath(input.remotePath)
+        : normalizeRemotePath(input.remotePath)
 
+    const localPath = path.resolve(input.localPath.trim())
     const record: StoredProjectRecord = {
       id: existing?.id ?? input.id ?? crypto.randomUUID(),
       name: input.name.trim(),
-      localPath: path.resolve(input.localPath.trim()),
+      localPath,
+      svnIgnoredPaths: existing?.localPath === localPath ? existing.svnIgnoredPaths : undefined,
       remotePath: normalizedRemotePath,
       sftp: {
         protocol,
@@ -180,8 +186,9 @@ export class ProjectStore {
       sync: {
         ...DEFAULT_SYNC_CONFIG,
         ...input.sync,
-        autoWatch: protocol === 'git' ? false : Boolean(input.sync.autoWatch),
-        autoConnectOnStartup: protocol === 'git' ? false : Boolean(input.sync.autoConnectOnStartup),
+        autoWatch: !isLocal && Boolean(input.sync.autoWatch),
+        autoConnectOnStartup: !isLocal && Boolean(input.sync.autoConnectOnStartup),
+        deleteRemote: !isLocal && Boolean(input.sync.deleteRemote),
         debounceMs: Math.max(100, Number(input.sync.debounceMs) || 350),
         concurrency: protocol === 'ftp' ? 1 : Math.min(10, Math.max(1, Number(input.sync.concurrency) || 3)),
         burstThreshold: Math.max(10, Number(input.sync.burstThreshold) || 50)
@@ -198,6 +205,24 @@ export class ProjectStore {
 
     this.persist()
     return this.toPublicProject(record)
+  }
+
+  public getSvnIgnoredPaths(id: string): string[] {
+    const paths = this.data.projects.find((p) => p.id === id)?.svnIgnoredPaths
+    return Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p.length > 0) : []
+  }
+
+  public setSvnIgnoredPaths(id: string, paths: string[]): void {
+    const record = this.data.projects.find((p) => p.id === id)
+    if (!record) throw new Error('项目不存在')
+    const previous = record.svnIgnoredPaths
+    record.svnIgnoredPaths = paths.length ? [...paths] : undefined
+    try {
+      this.persist()
+    } catch (err) {
+      record.svnIgnoredPaths = previous
+      throw err
+    }
   }
 
   public deleteProject(id: string): boolean {

@@ -86,6 +86,8 @@ function getGitStatusBadge(item: GitChangeItem, isStagedSection: boolean) {
 export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) => {
   const {
     gitStatusByProject,
+    svnStatusByProject,
+    openEditProjectModal,
     refreshGitStatus,
     setGitShieldBanner,
     openDiffModal,
@@ -851,6 +853,17 @@ export const GitWorkspace: React.FC<GitWorkspaceProps> = ({ project, status }) =
                 '初始化后即可在本软件内直接查看代码变更 Diff、管理分支/储藏/远程仓库并提交推送。'}
             </p>
           </div>
+          {project.sftp.protocol === 'git' && gitStatus.gitAvailable && svnStatusByProject[project.id]?.isWorkingCopy && (
+            <div className="rounded-xl bg-ios-blue/10 p-3 text-xs text-ios-label">
+              检测到 SVN 工作副本。可在编辑项目时将工作模式改为 SVN。
+              <button
+                onClick={() => openEditProjectModal(project)}
+                className="ml-1 font-medium text-ios-blue hover:underline"
+              >
+                编辑项目
+              </button>
+            </div>
+          )}
           {gitStatus.gitAvailable && (
             <button
               onClick={() => void handleInitRepo()}
