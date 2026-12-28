@@ -13,7 +13,11 @@ import {
 import {
   DEFAULT_IGNORE_PATTERNS,
   DEFAULT_SYNC_CONFIG,
+  PROJECT_MODES,
   defaultPort,
+  isLocalOnlyProtocol,
+  isNetworkProtocol,
+  protocolLabel,
   sameLogin,
   type ProjectInput,
   type SftpAuthType,
@@ -33,8 +37,8 @@ export const ProjectModal: React.FC = () => {
   const [protocol, setProtocol] = useState<TransferProtocol>('sftp')
   const isFtp = protocol === 'ftp'
   const isSmb = protocol === 'smb'
-  const isGitOnly = protocol === 'git'
-  const isNetwork = protocol === 'sftp' || protocol === 'ftp'
+  const isLocal = isLocalOnlyProtocol(protocol)
+  const isNetwork = isNetworkProtocol(protocol)
   const [host, setHost] = useState('')
   const [port, setPort] = useState('22')
   const [username, setUsername] = useState('root')
@@ -153,10 +157,8 @@ export const ProjectModal: React.FC = () => {
     if (!editingProject) {
       if (next === 'ftp') {
         if (username === 'root') setUsername('')
-        if (remotePath === '/var/www/app') setRemotePath('/')
-      } else if (next === 'smb') {
-        setRemotePath('')
-      } else if (next === 'git') {
+        if (!remotePath || remotePath === '/var/www/app') setRemotePath('/')
+      } else if (next === 'smb' || isLocalOnlyProtocol(next)) {
         setRemotePath('')
       } else {
         if (!username) setUsername('root')
@@ -264,15 +266,15 @@ export const ProjectModal: React.FC = () => {
         id: editingProject?.id,
         name: name.trim(),
         localPath: localPath.trim(),
-        remotePath: isGitOnly ? '' : remotePath.trim(),
+        remotePath: isLocal ? '' : remotePath.trim(),
         sftp: connection,
         sync: {
-          autoWatch: isGitOnly ? false : autoWatch,
-          autoConnectOnStartup: isGitOnly ? false : autoConnectOnStartup,
+          autoWatch: isLocal ? false : autoWatch,
+          autoConnectOnStartup: isLocal ? false : autoConnectOnStartup,
           debounceMs: Math.max(100, Number(debounceMs) || 350),
           concurrency: isFtp ? 1 : Math.min(10, Math.max(1, Number(concurrency) || 3)),
           burstThreshold: Math.max(10, Number(burstThreshold) || 50),
-          deleteRemote: isGitOnly ? false : deleteRemote,
+          deleteRemote: isLocal ? false : deleteRemote,
           useGitignore,
           ignorePatterns: ignoreText
             .split(/\r?\n/)
@@ -297,7 +299,7 @@ export const ProjectModal: React.FC = () => {
         {/* iOS Sheet Header */}
         <div className="px-6 py-4 ios-glass border-b border-ios-border flex items-center justify-between shrink-0">
           <h2 className="text-[15px] font-semibold text-ios-label">
-            {editingProject ? `编辑项目 · ${editingProject.name}` : '新建同步项目'}
+            {editingProject ? `编辑项目 · ${editingProject.name}` : '新建项目'}
           </h2>
           <button
             onClick={closeProjectModal}
@@ -311,31 +313,24 @@ export const ProjectModal: React.FC = () => {
           {/* Group 1: Project paths */}
           <section className="space-y-2">
             <h3 className="text-[11px] font-semibold text-ios-tertiary uppercase tracking-wider px-1">
-              项目目录映射
+              项目配置
             </h3>
             <div className="rounded-2xl bg-ios-card border border-ios-border p-4 space-y-3 shadow-ios-card">
               <div className="flex items-center justify-between gap-3">
                 <span className="font-medium text-ios-label">工作模式</span>
                 <div className="inline-flex p-0.5 rounded-xl bg-ios-fill" role="group" aria-label="工作模式">
-                  {(
-                    [
-                      { id: 'sftp', label: 'SFTP' },
-                      { id: 'ftp', label: 'FTP' },
-                      { id: 'smb', label: 'SMB' },
-                      { id: 'git', label: '纯 Git' }
-                    ] as const
-                  ).map((mode) => (
+                  {PROJECT_MODES.map((mode) => (
                     <button
-                      key={mode.id}
+                      key={mode}
                       type="button"
                       disabled={testing}
-                      aria-pressed={protocol === mode.id}
-                      onClick={() => changeProtocol(mode.id)}
+                      aria-pressed={protocol === mode}
+                      onClick={() => changeProtocol(mode)}
                       className={`px-4 py-1.5 rounded-[10px] font-medium transition ${
-                        protocol === mode.id ? 'bg-ios-card text-ios-blue shadow-ios-pill' : 'text-ios-secondary'
+                        protocol === mode ? 'bg-ios-card text-ios-blue shadow-ios-pill' : 'text-ios-secondary'
                       }`}
                     >
-                      {mode.label}
+                      {protocolLabel({ protocol: mode })}
                     </button>
                   ))}
                 </div>
@@ -352,15 +347,17 @@ export const ProjectModal: React.FC = () => {
                   SMB 模式直接读写系统已挂载的共享盘或网络路径（如 <code className="font-mono">Z:\project</code>、<code className="font-mono">\\nas\share\app</code> 或 <code className="font-mono">/Volumes/share/app</code>），无需填写账号密码。
                 </div>
               )}
-              {isGitOnly && (
+              {isLocal && (
                 <div className="flex items-center gap-2 rounded-xl bg-ios-green/10 px-3 py-2 text-ios-label">
                   <CheckCircle2 className="w-4 h-4 text-ios-green shrink-0" />
-                  纯 Git 模式只需指定本地项目文件夹，无需连接任何服务器，直接用于代码编辑与 Git 管理。
+                  {protocol === 'svn'
+                    ? '选择已有的 SVN 工作副本，或选择空目录，创建项目后再从 SVN 仓库检出。'
+                    : '选择本地项目目录，打开已有的 Git 仓库或在项目中初始化 Git。'}
                 </div>
               )}
-              {editingProject && !sameLogin(editingProject.sftp, connection) && (
+              {editingProject && !isLocalOnlyProtocol(editingProject.sftp.protocol) && !sameLogin(editingProject.sftp, connection) && (
                 <p className="text-ios-secondary">
-                  模式或连接信息已更改。保存后会停止原连接和待同步任务，请重新连接。
+                  保存后将停止原连接和待同步任务。{!isLocal && '请重新连接。'}
                 </p>
               )}
               <div>
@@ -393,7 +390,7 @@ export const ProjectModal: React.FC = () => {
                 </div>
               </div>
 
-              {!isGitOnly && (
+              {!isLocal && (
                 <div>
                   <label className="block text-ios-secondary font-medium mb-1">
                     {isSmb ? 'SMB 挂载盘目标目录' : '远程目标目录'}
@@ -640,7 +637,7 @@ export const ProjectModal: React.FC = () => {
           )}
 
           {/* Group 3: AI Sync & Safety */}
-          {!isGitOnly && (
+          {!isLocal && (
           <section className="space-y-2">
             <h3 className="text-[11px] font-semibold text-ios-tertiary uppercase tracking-wider px-1">
               监听同步与安全策略

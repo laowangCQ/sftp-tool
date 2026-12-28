@@ -1,5 +1,19 @@
 export type SftpAuthType = 'password' | 'privateKey'
-export type TransferProtocol = 'sftp' | 'ftp' | 'smb' | 'git'
+
+const PROTOCOL_LABELS = {
+  sftp: 'SFTP',
+  ftp: 'FTP',
+  smb: 'SMB',
+  git: 'Git',
+  svn: 'SVN'
+} as const
+
+export type TransferProtocol = keyof typeof PROTOCOL_LABELS
+export const PROJECT_MODES = Object.keys(PROTOCOL_LABELS) as TransferProtocol[]
+
+export function isTransferProtocol(value: unknown): value is TransferProtocol {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(PROTOCOL_LABELS, value)
+}
 
 export interface SftpConnectionConfig {
   /** Older projects and backups omit protocol and always use SFTP. */
@@ -15,8 +29,12 @@ export interface SftpConnectionConfig {
   privateKeyPath?: string
 }
 
+export function isLocalOnlyProtocol(protocol?: TransferProtocol): protocol is 'git' | 'svn' {
+  return protocol === 'git' || protocol === 'svn'
+}
+
 export function isRemoteSyncProtocol(protocol: TransferProtocol = 'sftp'): boolean {
-  return protocol !== 'git'
+  return !isLocalOnlyProtocol(protocol)
 }
 
 export function isNetworkProtocol(protocol: TransferProtocol = 'sftp'): boolean {
@@ -25,21 +43,12 @@ export function isNetworkProtocol(protocol: TransferProtocol = 'sftp'): boolean 
 
 export function defaultPort(protocol: TransferProtocol = 'sftp'): number {
   if (protocol === 'ftp') return 21
-  if (protocol === 'smb' || protocol === 'git') return 0
+  if (!isNetworkProtocol(protocol)) return 0
   return 22
 }
 
-export function protocolLabel(config: SftpConnectionConfig): string {
-  switch (config.protocol) {
-    case 'ftp':
-      return 'FTP'
-    case 'smb':
-      return 'SMB'
-    case 'git':
-      return '纯 Git'
-    default:
-      return 'SFTP'
-  }
+export function protocolLabel(config: Pick<SftpConnectionConfig, 'protocol'>): string {
+  return PROTOCOL_LABELS[config.protocol ?? 'sftp']
 }
 
 /** Never forward stored credentials to a different server, account or protocol. */
@@ -47,7 +56,7 @@ export function sameLogin(a: SftpConnectionConfig, b: SftpConnectionConfig): boo
   const pa = a.protocol ?? 'sftp'
   const pb = b.protocol ?? 'sftp'
   if (pa !== pb) return false
-  if (pa === 'git' || pa === 'smb') return true
+  if (!isNetworkProtocol(pa)) return true
   return (
     a.host.trim().toLowerCase() === b.host.trim().toLowerCase() &&
     (a.port || defaultPort(pa)) === (b.port || defaultPort(pb)) &&
@@ -325,6 +334,7 @@ export interface SvnStatusResult {
   lastChangedAuthor?: string
   changes: SvnChangeItem[]
   unversioned: SvnChangeItem[]
+  ignoredPaths?: string[]
   totalChanges: number
   hasConflicts: boolean
   error?: string

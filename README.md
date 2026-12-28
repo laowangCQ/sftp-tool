@@ -29,6 +29,7 @@
 
 - **最新版下载地址**：[https://github.com/zmmli/sftp-tool/releases/latest](https://github.com/zmmli/sftp-tool/releases/latest)
 - **历史版本列表**：[https://github.com/zmmli/sftp-tool/releases](https://github.com/zmmli/sftp-tool/releases)
+- **更新说明**：[v1.3.1 相比 v1.3.0 的变化](./RELEASE_NOTES.md)
 
 | 安装包类型 | 文件名格式 | 说明 |
 | :--- | :--- | :--- |
@@ -74,11 +75,20 @@
 
 ## 连接 FTP 服务器
 
-1. 新建或编辑项目，在「传输协议」中选择 **FTP**。默认协议为 SFTP，旧项目和旧备份也按 SFTP 读取。
+1. 新建或编辑项目，在「工作模式」中选择 **FTP**。默认协议为 SFTP，未指定协议的旧项目和旧备份也按 SFTP 读取。
 2. 填写服务器地址、端口（默认 21）、用户名和密码。选择本地目录，点击「测试连接」和「浏览远程」，确认目标目录。
 3. 保存后点击「立即连接 FTP」。启用监听后，本地更改会按顺序上传。普通 FTP 使用被动模式，需要服务器开放被动数据端口。
 
 普通 FTP 会明文传输账号、密码和文件，请仅在可信网络使用。FTP 项目不需要 SSH，不支持 SSH 终端、私钥认证或 FTPS。更换协议或账号后需重新输入凭证并连接，旧连接的待同步任务不会转移。
+
+## 使用独立 SVN 项目
+
+1. 确认终端可以运行 `svn --version`。Windows 用户安装 TortoiseSVN 时可勾选「Command line client tools」。
+2. 在「新建项目」中选择「SVN」，指定已有工作副本，或选择空目录后在 SVN 工作区检出。已用「纯 Git」模式打开 SVN 工作副本的用户可通过「编辑项目」切换工作模式。
+3. 在「变更」中勾选要提交的文件。顶部「全选」会选中两组中所有无冲突的变更。两组都有可选文件时，「勾选本组」只补选已跟踪的更改。勾选未纳入版本控制的文件后，提交时会自动执行 `svn add`。
+4. 将鼠标移到提交说明上方的前缀按钮，或用 Tab 聚焦按钮，查看中文用途说明。点击按钮可添加或切换前缀，填写说明后按 Ctrl + Enter 提交。
+
+如果还需要把文件同步到服务器或挂载盘，请选择 SFTP、FTP 或 SMB 模式，再通过顶部 SVN 入口管理版本。独立 SVN 项目不启用文件同步。
 
 ## 核心功能
 
@@ -94,9 +104,10 @@
   - 右侧多标签编辑支持主流编程语言语法高亮、代码折叠与查找替换，图片文件可直接预览；
   - 打开 Markdown 文档自动开启实时分屏预览、目录大纲、截图粘贴自动保存与自定义图片重命名模板。
 - **Git / SVN 版本管理与同步保护**：
-  - 支持「纯 Git / 本地模式」（无需连接服务器，直接选择本地文件夹使用内置 Git / SVN 与编辑器）；
+  - 新建项目时可直接选择「Git」或「SVN」，无需配置文件同步服务器。SVN 支持打开已有工作副本，也可选择空目录后在 SVN 工作区检出。旧版 Git 项目可通过「编辑项目」切换工作模式；
   - **Git**：支持分支切换/新建/合并/删除、冲突识别与中止合并、`Fetch / Pull (--rebase) / Push (--force-with-lease / --tags)`、储藏管理（Stash）、标签管理（Tag）、远程仓库与提交身份配置、提交历史搜索与分页、文件级高亮 Diff、Revert / Reset / Cherry-pick 以及变更/提交文件**多选上传**；
   - **SVN**：支持 `Checkout / Update / Add / Commit / Revert / Cleanup`、行内冲突解决、会话凭证、工作副本与历史修订高亮双栏 Diff，并自动忽略 `.svn/` 目录；
+  - **SVN 忽略变更**：在变更行点击划线眼睛图标，或勾选后点击「忽略选中」。已跟踪和未纳入版本控制的路径均可忽略，目录规则覆盖子项。展开「已忽略」可逐项或全部取消。规则按项目保存在本机，重启后仍生效，切换项目本地目录后清空。忽略项不计入变更数，跳过本应用的 SVN 添加、提交和「上传 SVN 变更」，冲突仍会显示。此操作保留本地修改，不写入 `svn:ignore`，不影响独立文件同步或其他 SVN 客户端。
   - 切分支、拉取、合并、回退与 `SVN Update / Checkout` 前自动暂停上传队列防止误刷服务器，顶部「连接 / 断开连接」与「监听」开关彻底解耦。
 - **内置交互式 SSH 终端（仅 SFTP 项目）**：
   - 基于 `xterm.js` + `ssh2` 的完整 PTY 远程终端，支持 ANSI 色彩、自动 `cd` 至项目远程目录、快捷命令、字号缩放与跨视图后台保活。
@@ -112,13 +123,13 @@
 
 ## 自动发布新版本（GitHub Actions）
 
-仓库已内置 [`.github/workflows/release.yml`](./.github/workflows/release.yml)，发布新版只需两步：
+仓库使用 [GitHub Actions 发布工作流](./.github/workflows/release.yml)。提交 PR 不会自动发布安装包。
 
-1. 更新 `package.json` 中的 `"version"`（例如 `1.0.2`）和 `RELEASE_NOTES.md` 并提交到 `main`；
-2. 创建并推送版本标签：
+1. 同步更新 `package.json` 与 `package-lock.json` 的项目版本号，按上一个版本标签核对差异并编写 `RELEASE_NOTES.md`。测试通过后将变更合并到 `main`。
+2. 维护者在已合并的发布提交上创建并推送与版本号一致的标签。以 v1.3.1 为例
    ```powershell
-   git tag v1.0.2
-   git push origin v1.0.2
+   git tag v1.3.1
+   git push origin v1.3.1
    ```
 3. GitHub Actions 会自动在 Windows 与 macOS 环境完成类型检查、自动化测试与双平台打包，并将 **Windows NSIS 安装版 / 绿色便携版** 与 **macOS Apple Silicon / Intel `.dmg` / `.zip`** 自动发布到 [GitHub Releases](https://github.com/zmmli/sftp-tool/releases)。
 

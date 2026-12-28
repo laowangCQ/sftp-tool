@@ -72,6 +72,7 @@ import {
 } from './projectTransfer'
 import { SftpManager } from './sftpManager'
 import { SshTerminalService } from './sshTerminalService'
+import { SvnIgnore } from './svnIgnore'
 import { SvnService } from './svnService'
 import { UploadQueue } from './uploadQueue'
 import { WatchEngine } from './watchEngine'
@@ -464,7 +465,7 @@ export class SyncOrchestrator extends EventEmitter {
   ): Promise<ProjectRuntimeStatus> {
     const project = this.requireProjectWithSecret(projectId)
     if (!isRemoteSyncProtocol(project.sftp.protocol)) {
-      throw new Error('纯 Git 项目无需连接远程服务器')
+      throw new Error('本地项目无需连接同步服务器')
     }
     const rt = this.ensureRuntime(project)
     await this.sftp.connect(project)
@@ -492,7 +493,7 @@ export class SyncOrchestrator extends EventEmitter {
   public async setWatchEnabled(projectId: string, enabled: boolean): Promise<ProjectRuntimeStatus> {
     const project = this.requireProjectWithSecret(projectId)
     if (!isRemoteSyncProtocol(project.sftp.protocol)) {
-      throw new Error('纯 Git 项目无需开启文件监听')
+      throw new Error('本地项目无需开启同步监听')
     }
     const rt = this.ensureRuntime(project)
     if (enabled) {
@@ -1454,7 +1455,7 @@ export class SyncOrchestrator extends EventEmitter {
   public async gitUploadChangesToSftp(projectId: string): Promise<{ queuedCount: number }> {
     const project = this.requireProjectWithSecret(projectId)
     if (!isRemoteSyncProtocol(project.sftp.protocol)) {
-      throw new Error('纯 Git 项目未配置远程同步目标')
+      throw new Error('本地项目未配置远程同步目标')
     }
     const rt = this.ensureRuntime(project)
     const status = await this.git.getStatus(project.localPath)
@@ -1509,7 +1510,7 @@ export class SyncOrchestrator extends EventEmitter {
   ): Promise<{ queuedCount: number }> {
     const project = this.requireProjectWithSecret(projectId)
     if (!isRemoteSyncProtocol(project.sftp.protocol)) {
-      throw new Error('纯 Git 项目未配置远程同步目标')
+      throw new Error('本地项目未配置远程同步目标')
     }
     const rt = this.ensureRuntime(project)
     const candidates = new Set<string>()
@@ -1557,7 +1558,7 @@ export class SyncOrchestrator extends EventEmitter {
   ): Promise<{ queuedCount: number }> {
     const project = this.requireProjectWithSecret(projectId)
     if (!isRemoteSyncProtocol(project.sftp.protocol)) {
-      throw new Error('纯 Git 项目未配置远程同步目标')
+      throw new Error('本地项目未配置远程同步目标')
     }
     const rt = this.ensureRuntime(project)
     const files = await this.git.getCommitFiles(project.localPath, commitHash)
@@ -1603,9 +1604,42 @@ export class SyncOrchestrator extends EventEmitter {
 
   // ==================== SVN Operations ====================
 
+  private svnIgnoreFor(project: ProjectConfig): SvnIgnore {
+    if (this.requirePublicProject(project.id).localPath !== project.localPath) {
+      throw new Error('项目目录已更改，请刷新 SVN 变更')
+    }
+    return new SvnIgnore(this.store.getSvnIgnoredPaths(project.id))
+  }
+
   public async svnStatus(projectId: string): Promise<SvnStatusResult> {
-    const project = this.requireProjectWithSecret(projectId)
-    return this.svn.getStatus(project.localPath)
+    const project = this.requirePublicProject(projectId)
+    const status = await this.svn.getStatus(project.localPath)
+    return this.svnIgnoreFor(project).filter(status)
+  }
+
+  public async svnSetIgnored(projectId: string, paths: string[], ignored: boolean): Promise<SvnStatusResult> {
+    if (!Array.isArray(paths) || !paths.length || typeof ignored !== 'boolean') {
+      throw new Error('请选择 SVN 路径')
+    }
+    const project = this.requirePublicProject(projectId)
+    const status = await this.svn.getStatus(project.localPath)
+    const next = new Set(this.svnIgnoreFor(project).paths)
+    const entries = new Map([...status.changes, ...status.unversioned].map((item) => [item.path, item]))
+    for (const path of paths) {
+      if (!ignored) {
+        next.delete(path)
+        continue
+      }
+      const entry = entries.get(path)
+      if (!entry || entry.conflicted || path === '.' || path.startsWith('/') || /^[a-z]:/i.test(path)) {
+        throw new Error('仅可忽略当前无冲突的文件或子目录，请刷新 SVN 变更')
+      }
+      resolveLocalPath(project.localPath, path)
+      next.add(path)
+    }
+    const rules = new SvnIgnore([...next])
+    this.store.setSvnIgnoredPaths(projectId, rules.paths)
+    return rules.filter(status)
   }
 
   public async svnCheckout(
@@ -1657,13 +1691,17 @@ export class SyncOrchestrator extends EventEmitter {
 
   public async svnAdd(projectId: string, paths: string[]): Promise<SvnStatusResult> {
     const project = this.requireProjectWithSecret(projectId)
+    if (this.store.getSvnIgnoredPaths(projectId).length) {
+      const status = await this.svn.getStatus(project.localPath)
+      this.svnIgnoreFor(project).checkTargets(status, paths, 'add')
+    }
     await this.svn.add(project.localPath, paths)
     this.pushLog(projectId, {
       direction: 'system',
       level: 'info',
       message: `SVN: 已将 ${paths.length} 个文件加入版本控制`
     })
-    return this.svn.getStatus(project.localPath)
+    return this.svnStatus(projectId)
   }
 
   public async svnRevert(
@@ -1678,7 +1716,7 @@ export class SyncOrchestrator extends EventEmitter {
       message: `SVN: 已还原 ${items.length} 个文件的本地修改`
     })
     this.emit('local-changed', { projectId })
-    return this.svn.getStatus(project.localPath)
+    return this.svnStatus(projectId)
   }
 
   public async svnCommit(
@@ -1688,15 +1726,32 @@ export class SyncOrchestrator extends EventEmitter {
     credentials?: SvnCredentials
   ): Promise<{ output: string }> {
     const project = this.requireProjectWithSecret(projectId)
-    if (paths && paths.length > 0) {
-      const status = await this.svn.getStatus(project.localPath)
-      const unversionedSet = new Set(status.unversioned.map((u) => u.path))
-      const toAdd = paths.filter((p) => unversionedSet.has(p))
-      if (toAdd.length > 0) {
-        await this.svn.add(project.localPath, toAdd)
+    if (!paths?.length) throw new Error('请勾选至少一个要提交的 SVN 变更')
+    if (!message.trim()) throw new Error('提交说明不能为空')
+    const status = await this.svn.getStatus(project.localPath)
+    const rules = this.svnIgnoreFor(project)
+    const shallow = rules.checkTargets(status, paths, 'commit')
+    const unversionedSet = new Set(status.unversioned.map((u) => u.path))
+    const toAdd = paths.filter((p) => unversionedSet.has(p))
+    const targets = new Set(paths)
+    if (toAdd.length > 0) {
+      await this.svn.add(project.localPath, toAdd)
+      // With shallow commits, explicitly include files just added under selected new directories.
+      if (shallow) {
+        const added = await this.svn.getStatus(project.localPath)
+        for (const item of added.changes) {
+          if (item.status === 'A' && toAdd.some((p) => item.path.startsWith(p + '/'))) {
+            targets.add(item.path)
+          }
+        }
+      }
+      if (this.svnIgnoreFor(project).paths.some((p) => !rules.paths.includes(p))) {
+        throw new Error('SVN 忽略规则已更改，请刷新后重新提交')
       }
     }
-    const output = await this.svn.commit(project.localPath, message, paths, credentials)
+    const output = await this.svn.commit(
+      project.localPath, message, [...targets], credentials, shallow ? 'empty' : undefined
+    )
     this.pushLog(projectId, {
       direction: 'system',
       level: 'success',
@@ -1729,7 +1784,7 @@ export class SyncOrchestrator extends EventEmitter {
       message: `SVN: 已解决冲突 ${relPath} (${accept})`
     })
     this.emit('local-changed', { projectId })
-    return this.svn.getStatus(project.localPath)
+    return this.svnStatus(projectId)
   }
 
   public async svnLog(
@@ -1768,7 +1823,7 @@ export class SyncOrchestrator extends EventEmitter {
   public async svnUploadChangesToSftp(projectId: string): Promise<{ queuedCount: number }> {
     const project = this.requireProjectWithSecret(projectId)
     if (!isRemoteSyncProtocol(project.sftp.protocol)) {
-      throw new Error('纯本地项目未配置远程同步目标')
+      throw new Error('本地项目未配置远程同步目标')
     }
     const rt = this.ensureRuntime(project)
     const status = await this.svn.getStatus(project.localPath)
@@ -1777,9 +1832,10 @@ export class SyncOrchestrator extends EventEmitter {
       throw new Error('当前项目不是 SVN 工作副本')
     }
 
+    const rules = this.svnIgnoreFor(project)
     const candidates = new Set<string>()
     for (const item of [...status.changes, ...status.unversioned]) {
-      if (item.deleted) continue
+      if (item.deleted || rules.matches(item.path)) continue
       if (rt.ignoreEngine.isIgnored(item.path, false)) continue
       try {
         const abs = resolveLocalPath(project.localPath, item.path)
@@ -1823,7 +1879,7 @@ export class SyncOrchestrator extends EventEmitter {
   ): Promise<{ queuedCount: number }> {
     const project = this.requireProjectWithSecret(projectId)
     if (!isRemoteSyncProtocol(project.sftp.protocol)) {
-      throw new Error('纯本地项目未配置远程同步目标')
+      throw new Error('本地项目未配置远程同步目标')
     }
     const rt = this.ensureRuntime(project)
 

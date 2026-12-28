@@ -26,7 +26,7 @@ import {
   X
 } from 'lucide-react'
 import {
-  isRemoteSyncProtocol,
+  isLocalOnlyProtocol,
   protocolLabel,
   type ProjectConfig,
   type ProjectRuntimeStatus
@@ -89,7 +89,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
   const watching = status?.watching ?? false
   const paused = status?.paused ?? false
   const projectProtocol = project?.sftp.protocol ?? 'sftp'
-  const isGitOnly = !isRemoteSyncProtocol(projectProtocol)
+  const isLocal = isLocalOnlyProtocol(projectProtocol)
   const isSmb = projectProtocol === 'smb'
   const isSftp = projectProtocol === 'sftp'
 
@@ -174,7 +174,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                 </span>
                 <span
                   title={
-                    isGitOnly
+                    isLocal
                       ? project.localPath
                       : isSmb
                         ? project.remotePath
@@ -182,13 +182,13 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
                   }
                   className="hidden 2xl:inline text-[11px] font-mono text-ios-secondary bg-ios-fill px-2.5 py-0.5 rounded-full truncate max-w-[180px]"
                 >
-                  {isGitOnly
-                    ? `纯 Git · ${project.localPath}`
+                  {isLocal
+                    ? `${protocolLabel(project.sftp)} · ${project.localPath}`
                     : isSmb
                       ? `SMB · ${project.remotePath}`
                       : `${protocolLabel(project.sftp)} · ${project.sftp.username}@${project.sftp.host}`}
                 </span>
-                {!isGitOnly && (
+                {!isLocal && (
                   <span
                     title={status?.connectionError}
                     className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap ${connBadge.cls}`}
@@ -200,7 +200,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
 
                 {/* iOS Workspace View Segmented Switcher */}
                 <div className="inline-flex items-center p-0.5 rounded-full bg-ios-fill app-no-drag shrink-0 ml-1">
-                  {!isGitOnly && (
+                  {!isLocal && (
                     <button
                       onClick={() => setActiveView('files')}
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition ${
@@ -290,7 +290,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
         <div className="flex items-center gap-1.5 shrink-0 app-no-drag">
           {project && (
             <>
-              {!isGitOnly && (
+              {!isLocal && (
                 <>
                   <button
                     onClick={handleToggleConnection}
@@ -544,7 +544,7 @@ export const TopBar: React.FC<TopBarProps> = ({ project, status }) => {
       </header>
 
       {/* Git auto-pause banner */}
-      {project && gitShieldMsg && (
+      {project && !isLocal && gitShieldMsg && (
         <div className="mx-3 mt-2.5 px-4 py-2.5 rounded-2xl bg-ios-blue/12 border border-ios-blue/25 flex items-center justify-between gap-4 text-xs shadow-ios-card">
           <div className="flex items-center gap-2.5 text-ios-label">
             <ShieldCheck className="w-4 h-4 text-ios-blue shrink-0" />

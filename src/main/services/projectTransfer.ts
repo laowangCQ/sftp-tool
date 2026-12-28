@@ -4,7 +4,9 @@ import {
   DEFAULT_IGNORE_PATTERNS,
   DEFAULT_SYNC_CONFIG,
   defaultPort,
+  isLocalOnlyProtocol,
   isNetworkProtocol,
+  isTransferProtocol,
   type AppSettings,
   type ImportApplyRequest,
   type ImportApplyResult,
@@ -174,8 +176,8 @@ function normalizeProjectRecord(raw: unknown, allowSecret: boolean): BundleProje
   const name = typeof obj.name === 'string' ? obj.name.trim() : ''
   if (!name) return null
 
-  const protocol = (sftpRaw.protocol ?? 'sftp') as TransferProtocol
-  if (protocol !== 'sftp' && protocol !== 'ftp' && protocol !== 'smb' && protocol !== 'git') {
+  const protocol = sftpRaw.protocol ?? 'sftp'
+  if (!isTransferProtocol(protocol)) {
     return null
   }
 
@@ -206,7 +208,7 @@ function normalizeProjectRecord(raw: unknown, allowSecret: boolean): BundleProje
       : undefined
 
   const normalizedRemotePath =
-    protocol === 'git'
+    isLocalOnlyProtocol(protocol)
       ? ''
       : protocol === 'smb'
         ? normalizeSmbPath(remotePathRaw)
@@ -237,7 +239,7 @@ function targetSignature(
   remotePath: string,
   localPath = ''
 ): string {
-  if (protocol === 'git') return `git:${localPath.trim().toLowerCase()}`
+  if (isLocalOnlyProtocol(protocol)) return `${protocol}:${localPath.trim().toLowerCase()}`
   if (protocol === 'smb') return `smb:${normalizeSmbPath(remotePath).toLowerCase()}`
   return `${protocol}:${host.trim().toLowerCase()}:${port}:${username.trim()}:${normalizeRemotePath(remotePath)}`
 }

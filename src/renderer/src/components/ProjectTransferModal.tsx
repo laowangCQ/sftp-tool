@@ -17,10 +17,13 @@ import {
   Unlock,
   X
 } from 'lucide-react'
-import type {
-  ImportConflictStrategy,
-  ImportPreviewResult,
-  ProjectExportMode
+import {
+  isLocalOnlyProtocol,
+  isNetworkProtocol,
+  protocolLabel,
+  type ImportConflictStrategy,
+  type ImportPreviewResult,
+  type ProjectExportMode
 } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { IosSwitch } from './IosSwitch'
@@ -508,8 +511,8 @@ export const ProjectTransferModal: React.FC = () => {
                           <div className="min-w-0">
                             <div className="font-medium text-ios-label truncate">{proj.name}</div>
                             <div className="text-[11px] font-mono text-ios-secondary truncate">
-                              {(proj.sftp.protocol ?? 'sftp') === 'git'
-                                ? `纯 Git · ${proj.localPath}`
+                              {isLocalOnlyProtocol(proj.sftp.protocol)
+                                ? `${protocolLabel(proj.sftp)} · ${proj.localPath}`
                                 : (proj.sftp.protocol ?? 'sftp') === 'smb'
                                   ? `SMB · ${proj.remotePath}`
                                   : `${(proj.sftp.protocol ?? 'sftp').toUpperCase()} · ${proj.sftp.username}@${proj.sftp.host}:${proj.sftp.port} → ${proj.remotePath}`}
@@ -803,9 +806,9 @@ export const ProjectTransferModal: React.FC = () => {
                                         新增
                                       </span>
                                     )}
-                                    {item.protocol === 'git' ? (
+                                    {isLocalOnlyProtocol(item.protocol) ? (
                                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-ios-fill text-ios-secondary">
-                                        纯 Git
+                                        {protocolLabel(item)}
                                       </span>
                                     ) : item.protocol === 'smb' ? (
                                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-ios-blue/12 text-ios-blue">
@@ -827,8 +830,8 @@ export const ProjectTransferModal: React.FC = () => {
                                     )}
                                   </div>
                                   <div className="text-[11px] font-mono text-ios-secondary truncate mt-0.5">
-                                    {item.protocol === 'git'
-                                      ? `纯 Git · ${item.localPath || '待指定本地目录'}`
+                                    {isLocalOnlyProtocol(item.protocol)
+                                      ? `${protocolLabel(item)} · ${item.localPath || '待指定本地目录'}`
                                       : item.protocol === 'smb'
                                         ? `SMB · ${item.remotePath}`
                                         : `${item.protocol.toUpperCase()} · ${item.username}@${item.host}:${item.port} → ${item.remotePath}`}
@@ -856,7 +859,7 @@ export const ProjectTransferModal: React.FC = () => {
 
                             {checked && !isSkipped && (
                               <div className="pl-6 space-y-1.5">
-                                {item.conflictWith && strategy === 'overwrite' && !item.hasSecretInBundle && (
+                                {isNetworkProtocol(item.protocol) && item.conflictWith && strategy === 'overwrite' && !item.hasSecretInBundle && (
                                   <div className="text-[11px] text-ios-blue">
                                     仅当协议、服务器、端口、账号和认证方式一致时，才会保留本地凭证。
                                   </div>

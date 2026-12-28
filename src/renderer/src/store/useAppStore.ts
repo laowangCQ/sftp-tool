@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { isLocalOnlyProtocol } from '@shared/types'
 import type {
   AppSettings,
   DownloadProgressPayload,
@@ -98,6 +99,7 @@ interface AppStore {
   updateProjectRemotePath: (projectId: string, remotePath: string) => Promise<void>
   refreshGitStatus: (projectId: string) => Promise<GitStatusResult | null>
   refreshSvnStatus: (projectId: string) => Promise<SvnStatusResult | null>
+  setSvnIgnored: (projectId: string, paths: string[], ignored: boolean) => Promise<SvnStatusResult>
   setGitShieldBanner: (projectId: string, message: string | null) => void
   openUpdateModal: () => void
   closeUpdateModal: () => void
@@ -105,6 +107,17 @@ interface AppStore {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined
+
+// Keep manual workspace choices across list refreshes, but open each new project in its own mode.
+function projectSelection(state: AppStore, projects: ProjectConfig[], id: string | null) {
+  const previous = state.projects.find((p) => p.id === state.selectedProjectId)
+  const project = projects.find((p) => p.id === id)
+  const protocol = project?.sftp.protocol ?? 'sftp'
+  const unchanged = previous?.id === id && (previous.sftp.protocol ?? 'sftp') === protocol
+  const defaultView = isLocalOnlyProtocol(protocol) ? protocol : 'files'
+  const activeView: AppStore['activeView'] = unchanged ? state.activeView : defaultView
+  return { projects, selectedProjectId: id, activeView }
+}
 
 export const useAppStore = create<AppStore>((set, get) => ({
   initialized: false,
@@ -206,6 +219,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return null
     }
   },
+  setSvnIgnored: async (projectId, paths, ignored) => {
+    const status = await window.sftpApi.svnSetIgnored(projectId, paths, ignored)
+    set((s) => ({
+      svnStatusByProject: { ...s.svnStatusByProject, [projectId]: status }
+    }))
+    return status
+  },
   setGitShieldBanner: (projectId, message) =>
     set((s) => ({
       gitShieldBannerByProject: { ...s.gitShieldBannerByProject, [projectId]: message }
@@ -229,11 +249,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const initialSelected = projects[0]?.id ?? null
     set({
       initialized: true,
-      projects,
+      ...projectSelection(get(), projects, initialSelected),
       statuses,
       settings,
-      updateState,
-      selectedProjectId: initialSelected
+      updateState
     })
 
     if (initialSelected) {
@@ -284,10 +303,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       api.onProjectsChanged((list) => {
         set((s) => {
           const exists = list.some((p) => p.id === s.selectedProjectId)
-          return {
-            projects: list,
-            selectedProjectId: exists ? s.selectedProjectId : (list[0]?.id ?? null)
-          }
+          return projectSelection(s, list, exists ? s.selectedProjectId : (list[0]?.id ?? null))
         })
       }),
       api.onSettingsChanged((settings) => {
@@ -307,16 +323,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   selectProject: async (projectId) => {
-    if (projectId) {
-      const proj = get().projects.find((p) => p.id === projectId)
-      const isGitOnly = proj?.sftp.protocol === 'git'
-      set((s) => ({
-        selectedProjectId: projectId,
-        activeView: isGitOnly && (s.activeView === 'files' || s.activeView === 'terminal')
-          ? 'git'
-          : s.activeView
-      }))
-    }
+    set((s) => projectSelection(s, s.projects, projectId))
     const api = window.sftpApi
     const [logs, queue, badges] = await Promise.all([
       api.getLogs(projectId),
@@ -343,8 +350,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const saved = await window.sftpApi.saveProject(input)
     const projects = await window.sftpApi.listProjects()
     set({
-      projects,
-      selectedProjectId: saved.id,
+      ...projectSelection(get(), projects, saved.id),
       projectModalOpen: false,
       editingProject: null
     })
@@ -359,7 +365,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const projects = await window.sftpApi.listProjects()
     const nextSelected =
       get().selectedProjectId === projectId ? (projects[0]?.id ?? null) : get().selectedProjectId
-    set({ projects, selectedProjectId: nextSelected })
+    set(projectSelection(get(), projects, nextSelected))
     if (nextSelected) {
       await get().selectProject(nextSelected)
     }
